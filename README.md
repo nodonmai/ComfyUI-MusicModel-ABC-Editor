@@ -16,6 +16,9 @@ Load Audio Encoder node needs:
 
 https://huggingface.co/Comfy-Org/YuE2/blob/main/audio_encoders/sheetsage2_bf16.safetensors
 
+# Usage
+Check the provided examples in the example_workflows folder.
+
 # Scope
 ABC remixing, randomize ABC, reorder ABC sections, extend songs by duplicating specific ABC sections or all of them, and also by appending more ABCs from other audio inputs.
 
