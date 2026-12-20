@@ -1,6 +1,8 @@
 # ComfyUI-MusicModel-ABC-Editor
 ABC Remixer meant for music models that use ABC notation.
 
+<img src="media/node_example.png" alt="Node example">
+
 # Install
 Clone into your ComfyUI Custom Nodes folder:
 
