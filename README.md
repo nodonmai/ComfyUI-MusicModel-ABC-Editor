@@ -1,14 +1,14 @@
 # ComfyUI-MusicModel-ABC-Editor
-ABC Remixer meant for music models that use ABC notation
+ABC Remixer meant for music models that use ABC notation.
 
 # Install
-Clone into your ComfyUI Custom Nodes folder
+Clone into your ComfyUI Custom Nodes folder:
 
 ```git clone https://github.com/nodonmai/ComfyUI-MusicModel-ABC-Editor```
 
-Then restart ComfyUI
+Then restart ComfyUI if it was already running, or just launch it normally.
 
-No dependencies needed, aside from the ones needed by the models themselves
+No dependencies needed, aside from the ones needed by the models themselves.
 
 Load Audio Encoder node needs:
 
@@ -18,7 +18,22 @@ https://huggingface.co/Comfy-Org/YuE2/blob/main/audio_encoders/sheetsage2_bf16.s
 ABC remixing, randomize ABC, reorder ABC sections, extend songs by duplicating specific ABC sections or all of them, and also by appending more ABCs from other audio inputs.
 
 # Limitations 
-ABC only, doesn't do anything else to the diffusion pipeline
+ABC only, doesn't do anything else to the diffusion pipeline.
+
+I'm not a programmer, I vibecoded all of this. Adding pull requests is objectively a security risk for everyone involved, so none enabled.
+
+Node is provided as is.
+
+# Credits
+Gemini Hydrogen for most of the initial development and most of the code and functions.
+
+Gemini Helium for additional tweaks.
+
+Deepseek V4.1 Flash 1214 for more tweaks and UI polishing.
+
+SheetSage2 team for ABC notation nodes.
+
+ComfyUI for native implementation of SheetSage2.
 
 # Pending
-Write better README
+Write better README.
