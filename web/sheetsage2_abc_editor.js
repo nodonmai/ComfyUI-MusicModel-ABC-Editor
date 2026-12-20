@@ -1,0 +1,1276 @@
+import { app } from "../../scripts/app.js";
+import { api } from "../../scripts/api.js";
+import {
+    renderCacheDrawer,
+    renderDawAbcDrawer,
+    renderInstLyricsDrawer,
+    renderManualPasteDrawer,
+} from "./lib/params_panel.js";
+import { openPianoRollModal } from "./lib/pianoroll.js";
+import {
+    COLLAPSIBLE_SECTION_IDS,
+    DEFAULT_SECTION_ORDER,
+    buildSection,
+    defaultLayout,
+    normalizeLayout,
+} from "./lib/sections.js";
+import { injectStylesOnce } from "./lib/styles.js";
+import { MiniABCSynth } from "./lib/synth.js";
+
+const SEED_CONTROL_OPTIONS = ["fixed", "increment", "decrement", "randomize"];
+const CACHE_MODES = ["ram_and_disk", "ram_only", "disk_only"];
+
+function normalizeCacheMode(v) {
+    return CACHE_MODES.includes(v) ? v : "ram_only";
+}
+
+function randomSeedValue(maxSeed = 0xFFFFFFFFFFFFFFFF) {
+    // Match ComfyUI's seed randomize range (capped at 2^50 for safe JS integers)
+    const cap = Math.max(1, Math.min(Number(maxSeed) || 0x4000000000000, 0x4000000000000));
+    return Math.floor(Math.random() * cap);
+}
+
+function defaultState() {
+    return {
+        seed_after_generate: "randomize",
+        cache_mode: "ram_only",
+        header: {
+            tune_index: 1,
+            title: "",
+            bpm_mode: "keep",
+            bpm: 120,
+            bpm_mult: 1.0,
+            meter: "keep",
+            unit_length: "auto",
+            key: "keep",
+            transpose_semitones: 0,
+            global_remix_pct: 0,
+            remix_mode: "Balanced (Theory + Bucket)",
+            length_mode: "Natural DAW Timeline (Off)",
+            custom_duration_mode: "keep",
+            custom_duration_value: "auto",
+            custom_duration_mult: 1.0,
+            voice_mode: "both",
+            inst_lock: false,
+            neutralize_vocal_labels: false,
+            explicit_z_rests_in_vocal: false,
+            ending_style: "none",
+            ending_picker: "flourish",
+            conform_append_keys: true,
+            auto_append_connected: true,
+            auto_reset_on_new_input: true,
+            auto_extend_remix_pct: 20,
+            preview_instrument: "piano",
+        },
+        layout: defaultLayout(),
+        sources_sig: "",
+        audio_hashes: {},
+        timeline: [],
+        manual_abc_inputs: {},
+    };
+}
+
+function enableAutoSelect(inp) {
+    const sel = () => { try { inp.select(); } catch (_) {} };
+    inp.addEventListener("focus", () => setTimeout(sel, 0));
+    inp.addEventListener("dblclick", (e) => { e.stopPropagation(); sel(); });
+}
+
+function sanitizeNodeInputs(node) {
+    if (!Array.isArray(node.inputs)) return;
+    for (let i = node.inputs.length - 1; i >= 0; i--) {
+        const inp = node.inputs[i];
+        if (!inp || !inp.name || inp.name === "editor_state_json" || inp.name === "unique_id") {
+            node.removeInput(i);
+            continue;
+        }
+        if ((inp.name === "abc_main" || /^abc_append_[1-9]$/.test(inp.name)) && inp.link == null) {
+            node.removeInput(i);
+            continue;
+        }
+        if (
+            (inp.name === "audio_abc_main" || /^audio_abc_append_[1-9]$/.test(inp.name)) &&
+            inp.link == null &&
+            inp.type === "STRING"
+        ) {
+            inp.type = "AUDIO";
+        }
+    }
+}
+
+function syncDynamicAppendInputs(node) {
+    if (node._ss2SyncingInputs) return;
+    node._ss2SyncingInputs = true;
+    try {
+        sanitizeNodeInputs(node);
+        if (!Array.isArray(node.inputs)) return;
+
+        let highestConnected = 0;
+        for (let k = 1; k <= 9; k++) {
+            const slot = node.inputs.find((x) => x.name === `audio_abc_append_${k}`);
+            if (slot && slot.link != null) highestConnected = k;
+        }
+        const desiredCount = Math.max(1, Math.min(9, highestConnected + 1));
+
+        for (let k = 9; k > desiredCount; k--) {
+            const idx = node.inputs.findIndex((x) => x.name === `audio_abc_append_${k}`);
+            if (idx !== -1 && node.inputs[idx].link == null) node.removeInput(idx);
+        }
+        for (let k = 1; k <= desiredCount; k++) {
+            const name = `audio_abc_append_${k}`;
+            if (!node.inputs.some((x) => x.name === name)) node.addInput(name, "AUDIO");
+        }
+        app.graph?.setDirtyCanvas(true, true);
+    } finally {
+        node._ss2SyncingInputs = false;
+    }
+}
+
+app.registerExtension({
+    name: "SheetSage2.ABCEditor",
+    async beforeRegisterNodeDef(nodeType, nodeData) {
+        if (nodeData.name !== "SheetSage2ABCEditor") return;
+        injectStylesOnce();
+
+        const origCreated = nodeType.prototype.onNodeCreated;
+        nodeType.prototype.onNodeCreated = function () {
+            const res = origCreated ? origCreated.apply(this, arguments) : undefined;
+            const node = this;
+            sanitizeNodeInputs(node);
+
+            const stateWidget = node.widgets?.find((w) => w.name === "editor_state_json");
+            if (stateWidget) {
+                stateWidget.hidden = true;
+                stateWidget.computeSize = () => [0, -4];
+            }
+
+            // Seed + "control after generate" widgets moved into the custom UI.
+            const seedW = node.widgets?.find((w) => w.name === "seed");
+            const seedControlW = seedW?.linkedWidgets?.find((w) => w.name === "control_after_generate")
+                || node.widgets?.find((w) => w.name === "control_after_generate");
+            for (const w of [seedW, seedControlW]) {
+                if (!w) continue;
+                w.hidden = true;
+                w.computeSize = () => [0, -4];
+            }
+
+            let state = defaultState();
+            const loadStateFromWidget = () => {
+                try {
+                    if (stateWidget?.value) {
+                        const parsed = JSON.parse(stateWidget.value);
+                        if (parsed && typeof parsed === "object") {
+                            state = {
+                                ...defaultState(),
+                                ...parsed,
+                                header: { ...defaultState().header, ...(parsed.header || {}) },
+                                layout: normalizeLayout(parsed.layout),
+                                audio_hashes: (parsed.audio_hashes && typeof parsed.audio_hashes === "object") ? parsed.audio_hashes : {},
+                            };
+                        }
+                    }
+                } catch (_) {}
+                if (!SEED_CONTROL_OPTIONS.includes(state.seed_after_generate)) {
+                    state.seed_after_generate = "randomize";
+                }
+                state.cache_mode = normalizeCacheMode(state.cache_mode);
+            };
+            loadStateFromWidget();
+
+            let cachedPayload = null;
+            let cachedAbcInputs = state.manual_abc_inputs || {};
+            let wiredAbcInputs = {};
+            let cachedAudioHashes = state.audio_hashes || {};
+            let cacheEntryCount = 0;
+            let userPresets = {};
+            let dawPresetPick = "none";
+            let dawCustomChords = "";
+            let openSplitClipId = null;
+            let showPasteDrawer = false;
+            let showDawAbcDrawer = false;
+            let showCacheDrawer = false;
+            let showLyricsDrawer = false;
+            let manualAbcDrafts = {};
+            let displayAbcStatus = {};
+            let activePlayIdx = -1;
+            let lastSectionsScroll = 0;
+            let lastFocusTarget = null;
+            let isExpandedFit = false;
+            let savedPreFitSize = null;
+            let settingsFlash = null;
+            let selOrderCounter = state.timeline.reduce((mx, c) => Math.max(mx, Number(c.sel_order || 0)), 0);
+            const undoStack = [];
+            const redoStack = [];
+            const synth = new MiniABCSynth();
+            synth.setInstrument(state.header?.preview_instrument || "piano");
+
+            const syncWidget = () => {
+                if (!stateWidget) return;
+                const serialized = JSON.stringify(state);
+                stateWidget.value = serialized;
+                if (typeof stateWidget.callback === "function") stateWidget.callback(serialized);
+            };
+
+            const getWidgetVal = (name, fallback) => {
+                const w = node.widgets?.find((x) => x.name === name);
+                return w ? w.value : fallback;
+            };
+
+            const getGlobalRemixPct = () => {
+                const n = Math.round(Number(state.header?.global_remix_pct ?? 0));
+                return Number.isFinite(n) ? Math.max(0, Math.min(100, n)) : 0;
+            };
+
+            const getSeedValue = () => {
+                const n = Number(seedW?.value);
+                return Number.isFinite(n) ? n : 42;
+            };
+
+            const getSeedControlMode = () => {
+                const v = String(seedControlW?.value || state.seed_after_generate || "randomize");
+                return SEED_CONTROL_OPTIONS.includes(v) ? v : "randomize";
+            };
+
+            const syncSeedControlWidget = () => {
+                if (seedControlW) seedControlW.value = state.seed_after_generate;
+            };
+            syncSeedControlWidget();
+
+            const setSeedValue = (rawValue) => {
+                if (!seedW) return false;
+                const txt = String(rawValue ?? "").trim();
+                if (!txt) return false;
+                const num = Number(txt);
+                const maxSeed = Number(seedW.options?.max ?? 0xFFFFFFFFFFFFFFFF);
+                if (!Number.isFinite(num) || num < 0 || num > maxSeed) return false;
+                const n = Math.trunc(num);
+                seedW.value = n;
+                if (typeof seedW.callback === "function") seedW.callback(n);
+                const inp = root.querySelector(".ss2-seed-input");
+                if (inp) inp.value = String(n);
+                return true;
+            };
+
+            const setSeedControlMode = (mode) => {
+                if (!SEED_CONTROL_OPTIONS.includes(mode)) return;
+                state.seed_after_generate = mode;
+                if (seedControlW) {
+                    seedControlW.value = mode;
+                    if (typeof seedControlW.callback === "function") seedControlW.callback(mode);
+                }
+                syncWidget();
+                render();
+            };
+
+            const randomizeSeed = () => {
+                const maxSeed = Number(seedW?.options?.max ?? 0xFFFFFFFFFFFFFFFF);
+                setSeedValue(randomSeedValue(maxSeed));
+            };
+
+            const buildRequestBody = () => ({
+                abc_inputs: cachedAbcInputs,
+                audio_hashes: cachedAudioHashes,
+                editor_state: state,
+                seed: Number(getWidgetVal("seed", 42)),
+                global_remix_pct: getGlobalRemixPct(),
+                remix_mode: String(state.header?.remix_mode || "Balanced (Theory + Bucket)"),
+                abc_input_transcription_mode: String(getWidgetVal("abc_input_transcription_mode", "melody")),
+                length_mode: String(state.header?.length_mode || "Natural DAW Timeline (Off)"),
+            });
+
+            const fetchUserPresets = async () => {
+                try {
+                    const resp = await api.fetchApi("/sheetsage2_abc_editor/chord_presets");
+                    if (resp.ok) { userPresets = (await resp.json()).user_presets || {}; render(); }
+                } catch (_) {}
+            };
+            fetchUserPresets();
+
+            const fetchCacheStatus = async () => {
+                try {
+                    const mode = normalizeCacheMode(state.cache_mode);
+                    const resp = await api.fetchApi(`/sheetsage2_abc_editor/cache_status?mode=${encodeURIComponent(mode)}`);
+                    if (resp.ok) {
+                        cacheEntryCount = Number((await resp.json()).count || 0);
+                        render();
+                    }
+                } catch (_) {}
+            };
+            fetchCacheStatus();
+
+            const setCacheMode = (mode) => {
+                const m = normalizeCacheMode(mode);
+                if (state.cache_mode === m) return;
+                state.cache_mode = m;
+                syncWidget();
+                fetchCacheStatus();
+                render();
+            };
+
+            const clearAbcCache = async () => {
+                if (!confirm("Clear all cached SheetSage2 audio→ABC transcriptions from RAM and Disk?\n\nConnected AUDIO inputs will be re-transcribed the next time you queue.")) return;
+                try {
+                    const resp = await api.fetchApi("/sheetsage2_abc_editor/clear_cache", { method: "POST" });
+                    if (resp.ok) {
+                        cacheEntryCount = 0;
+                        if (cachedPayload?.stats) {
+                            cachedPayload.stats.cache_count = 0;
+                            if (cachedPayload.stats.transcription_cache) {
+                                cachedPayload.stats.transcription_cache.total_cached = 0;
+                                cachedPayload.stats.transcription_cache.hits = 0;
+                                cachedPayload.stats.transcription_cache.transcribed = 0;
+                            }
+                        }
+                        render();
+                    }
+                } catch (err) {
+                    console.warn("Clear ABC cache failed:", err);
+                }
+            };
+
+            const snapshotState = () => ({
+                timeline: JSON.parse(JSON.stringify(state.timeline)),
+                header: JSON.parse(JSON.stringify(state.header)),
+                sources_sig: state.sources_sig || "",
+                audio_hashes: JSON.parse(JSON.stringify(state.audio_hashes || {})),
+                manual_abc_inputs: JSON.parse(JSON.stringify(state.manual_abc_inputs || {})),
+                cachedAbcInputs: JSON.parse(JSON.stringify(cachedAbcInputs || {})),
+            });
+
+            const pushUndo = () => {
+                undoStack.push(snapshotState());
+                if (undoStack.length > 40) undoStack.shift();
+                redoStack.length = 0;
+            };
+
+            const restoreSnapshot = (snap) => {
+                state.timeline = snap.timeline;
+                state.header = snap.header;
+                state.sources_sig = snap.sources_sig;
+                state.audio_hashes = snap.audio_hashes || {};
+                cachedAudioHashes = state.audio_hashes;
+                state.manual_abc_inputs = snap.manual_abc_inputs || {};
+                cachedAbcInputs = snap.cachedAbcInputs || {};
+                openSplitClipId = null;
+                runLivePreview();
+            };
+
+            const performUndo = () => {
+                if (undoStack.length === 0) return;
+                redoStack.push(snapshotState());
+                restoreSnapshot(undoStack.pop());
+            };
+
+            const performRedo = () => {
+                if (redoStack.length === 0) return;
+                undoStack.push(snapshotState());
+                restoreSnapshot(redoStack.pop());
+            };
+
+            const root = document.createElement("div");
+            root.className = "ss2-root";
+            root.tabIndex = 0;
+            root.addEventListener("keydown", (e) => {
+                if (e.target && ["INPUT", "TEXTAREA", "SELECT"].includes(e.target.tagName)) return;
+                if (document.querySelector(".ss2-pr-overlay") || document.querySelector(".ss2-cp-overlay")) return;
+                if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "z") {
+                    e.preventDefault();
+                    if (e.shiftKey) performRedo();
+                    else performUndo();
+                } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "y") {
+                    e.preventDefault();
+                    performRedo();
+                }
+            });
+
+            node.addDOMWidget("daw_editor", "custom_daw", root, {
+                serialize: false,
+                hideOnZoom: false,
+                getMinHeight: () => 560,
+                getMaxHeight: () => 6000,
+                getHeight: () => 860,
+            });
+
+            const toggleFitNode = () => {
+                if (isExpandedFit && savedPreFitSize) {
+                    isExpandedFit = false;
+                    node.setSize(savedPreFitSize);
+                    render();
+                    app.graph?.setDirtyCanvas(true, true);
+                    return;
+                }
+                savedPreFitSize = [node.size?.[0] || 900, node.size?.[1] || 1040];
+                // Render in fit mode first (scroll area un-clipped)
+                // so root.scrollHeight reflects the true full content height.
+                isExpandedFit = true;
+                render();
+                const fullRootH = root.scrollHeight + 18;
+                node.setSize([Math.max(node.size?.[0] || 900, 900), Math.max(920, Math.min(5800, fullRootH + 185))]);
+                render();
+                app.graph?.setDirtyCanvas(true, true);
+            };
+
+            const getClipBarInfo = (clip, idx) => {
+                const sources = cachedPayload?.sources || {};
+                const clipPrev = cachedPayload?.clip_previews?.[idx];
+                const bars = [];
+                const srcTags = new Set();
+                if (clip.custom_bars?.length) {
+                    clip.custom_bars.forEach((cb, b_i) => {
+                        bars.push({ bar: b_i + 1, chords: cb.chords?.length ? cb.chords.map((c) => c.symbol).join(" ") : "-" });
+                    });
+                }
+                for (const seg of (clip.segments || [])) {
+                    srcTags.add(seg.source);
+                    if (!clip.custom_bars?.length) {
+                        const sec = sources[seg.source]?.sections?.[seg.section_idx];
+                        if (sec?.bars) {
+                            sec.bars.slice(seg.start_bar, seg.end_bar).forEach((b, b_i) => {
+                                bars.push({ ...b, segSource: seg.source, localBarIdx: seg.start_bar + b_i });
+                            });
+                        }
+                    }
+                }
+                return { bars: clipPrev?.bars?.length ? clipPrev.bars : bars, srcTags: Array.from(srcTags), clipPrev };
+            };
+
+            const applyPayload = (payload) => {
+                if (!payload) return;
+                cachedPayload = payload;
+                if (payload.abc_inputs) cachedAbcInputs = payload.abc_inputs;
+                if (payload.wired_abc_inputs) wiredAbcInputs = payload.wired_abc_inputs;
+                if (payload.audio_hashes && typeof payload.audio_hashes === "object") {
+                    cachedAudioHashes = payload.audio_hashes;
+                    state.audio_hashes = payload.audio_hashes;
+                }
+                if (payload.user_presets) userPresets = payload.user_presets;
+                if (typeof payload.stats?.cache_count === "number") cacheEntryCount = payload.stats.cache_count;
+                else if (typeof payload.stats?.transcription_cache?.total_cached === "number") cacheEntryCount = payload.stats.transcription_cache.total_cached;
+
+                const newSig = payload.sources_sig || "";
+                const shouldAutoReset = Boolean(state.header?.auto_reset_on_new_input ?? true);
+                const sigChanged = Boolean(newSig && state.sources_sig && newSig !== state.sources_sig);
+                if (Array.isArray(payload.timeline) && (state.timeline.length === 0 || (shouldAutoReset && sigChanged))) {
+                    state.timeline = payload.timeline;
+                }
+                if (newSig) state.sources_sig = newSig;
+                syncWidget();
+                render();
+            };
+
+            const runLivePreview = async () => {
+                syncWidget();
+                if (!Object.values(cachedAbcInputs || {}).some((v) => v && v.trim())) { render(); return; }
+                try {
+                    const resp = await api.fetchApi("/sheetsage2_abc_editor/preview", {
+                        method: "POST",
+                        headers: { "Content-Type": "application/json" },
+                        body: JSON.stringify(buildRequestBody()),
+                    });
+                    if (resp.ok) {
+                        const data = await resp.json();
+                        if (data?.payload) { applyPayload(data.payload); return; }
+                    }
+                } catch (err) {
+                    console.warn("SheetSage2 ABC preview error:", err);
+                }
+                render();
+            };
+
+            const loadPastedAbc = (rawText, slot = "main") => {
+                const key = slot || "main";
+                const txt = String(rawText || "").trim();
+                if (!txt) {
+                    displayAbcStatus[key] = { kind: "error", text: "⚠ Empty ABC." };
+                    render();
+                    return;
+                }
+                pushUndo();
+                if (key === "main") {
+                    cachedAbcInputs = { ...cachedAbcInputs, main: txt };
+                    cachedAudioHashes = {};
+                    state.audio_hashes = {};
+                    state.timeline = [];
+                    state.sources_sig = "";
+                } else {
+                    cachedAbcInputs = { ...cachedAbcInputs, [key]: txt };
+                    cachedAudioHashes = { ...(cachedAudioHashes || {}) };
+                    delete cachedAudioHashes[key];
+                    state.audio_hashes = { ...(state.audio_hashes || {}) };
+                    delete state.audio_hashes[key];
+                }
+                state.manual_abc_inputs = { ...(state.manual_abc_inputs || {}), [key]: txt };
+                showDawAbcDrawer = true;
+                manualAbcDrafts[key] = txt;
+                runLivePreview();
+            };
+
+            const validateManualAbc = async (slot, rawText) => {
+                const key = slot || "main";
+                const txt = String(rawText ?? "").trim();
+                manualAbcDrafts[key] = String(rawText ?? "");
+                if (!txt) {
+                    displayAbcStatus[key] = { kind: "error", text: "✕ ABC text is empty." };
+                    render();
+                    return { valid: false, error: "ABC text is empty." };
+                }
+                displayAbcStatus[key] = { kind: "info", text: "⏳ Validating ABC..." };
+                render();
+                try {
+                    const resp = await api.fetchApi("/sheetsage2_abc_editor/validate_abc", {
+                        method: "POST",
+                        headers: { "Content-Type": "application/json" },
+                        body: JSON.stringify({ abc_text: txt }),
+                    });
+                    let data = {};
+                    try { data = await resp.json(); } catch (_) {}
+                    if (resp.ok && data?.valid) {
+                        manualAbcDrafts[key] = txt;
+                        const targetLabel = key === "main" ? "Main" : `audio_abc_${key}`;
+                        displayAbcStatus[key] = {
+                            kind: "ok",
+                            text: `✓ Valid ABC (${data.sections ?? "?"} sections, ${data.bars ?? "?"} bars) — loaded into ${targetLabel} for the regular node functions.`,
+                        };
+                        loadPastedAbc(txt, key);
+                        render();
+                        return { valid: true };
+                    }
+                    const err = data?.error || "ABC validation failed.";
+                    displayAbcStatus[key] = { kind: "error", text: "✕ " + err };
+                    render();
+                    return { valid: false, error: err };
+                } catch (err) {
+                    const msg = String(err?.message || err);
+                    displayAbcStatus[key] = { kind: "error", text: "✕ Validation request failed: " + msg };
+                    render();
+                    return { valid: false, error: msg };
+                }
+            };
+
+            const resetToOriginalMain = () => {
+                pushUndo();
+                state.header = defaultState().header;
+                state.manual_abc_inputs = {};
+                manualAbcDrafts = {};
+                displayAbcStatus = {};
+                const hasWired = Object.values(wiredAbcInputs || {}).some((v) => v && v.trim());
+                if (hasWired) cachedAbcInputs = { ...wiredAbcInputs };
+                else {
+                    cachedAbcInputs = { main: cachedAbcInputs.main || "" };
+                    cachedAudioHashes = {};
+                    state.audio_hashes = {};
+                    if (cachedAbcInputs.main) state.manual_abc_inputs = { main: cachedAbcInputs.main };
+                }
+                state.timeline = [];
+                state.sources_sig = "";
+                openSplitClipId = null;
+                runLivePreview();
+            };
+
+            const mergeClipsByIndices = async (orderedIndices) => {
+                if (!orderedIndices || orderedIndices.length < 2) return;
+                const clips = orderedIndices.map((i) => state.timeline[i]).filter(Boolean);
+                if (clips.length < 2) return;
+                const hasCustom = clips.some((c) => Array.isArray(c.custom_bars) && c.custom_bars.length > 0);
+                const sigs = new Set(clips.map((c) => JSON.stringify([c.remix_pct ?? -1, Boolean(c.mirror), Number(c.transpose || 0), c.chord_preset || "none", c.custom_chords || ""])));
+                if (hasCustom || sigs.size > 1) {
+                    if (!confirm("One or more selected clips have custom Piano Roll edits or per-clip settings.\n\nClick OK to bake/apply those edits into the merged clip (Undo is available).")) return;
+                }
+                try {
+                    const resp = await api.fetchApi("/sheetsage2_abc_editor/merge_clips", {
+                        method: "POST",
+                        headers: { "Content-Type": "application/json" },
+                        body: JSON.stringify({ ...buildRequestBody(), clip_indices: orderedIndices }),
+                    });
+                    const data = await resp.json();
+                    if (!resp.ok || !data?.merged_clip) { alert(data?.error || "Could not merge clips."); return; }
+                    pushUndo();
+                    const firstOrigIdx = orderedIndices[0];
+                    const indexSet = new Set(orderedIndices);
+                    const insertPos = Math.max(0, firstOrigIdx - orderedIndices.filter((i) => i < firstOrigIdx).length);
+                    state.timeline = state.timeline.filter((_, i) => !indexSet.has(i));
+                    state.timeline.splice(insertPos, 0, data.merged_clip);
+                    state.timeline.forEach((c) => { c.selected = false; c.sel_order = 0; });
+                    openSplitClipId = null;
+                    runLivePreview();
+                } catch (err) {
+                    console.warn("Merge clips error:", err);
+                }
+            };
+
+            const openClipPianoRoll = async (clip, idx) => {
+                if (!Object.values(cachedAbcInputs || {}).some((v) => v && v.trim()) && !clip.custom_bars?.length) {
+                    alert("Please queue once (or import MIDI / use Display ABC from inputs) so notes for this clip are available.");
+                    return;
+                }
+                try {
+                    const resp = await api.fetchApi("/sheetsage2_abc_editor/get_clip_bars", {
+                        method: "POST",
+                        headers: { "Content-Type": "application/json" },
+                        body: JSON.stringify({ ...buildRequestBody(), clip_idx: idx }),
+                    });
+                    if (!resp.ok) return;
+                    const data = await resp.json();
+                    openPianoRollModal({
+                        clipLabel: clip.label || "section",
+                        bars: data.bars || [],
+                        bpm: data.bpm || 120,
+                        key: data.key || "C",
+                        hasCustomEdits: Boolean(clip.custom_bars?.length),
+                        userPresets,
+                        onUserPresetsChanged: (updated) => { userPresets = updated || {}; render(); },
+                        onSave: (editedBars) => {
+                            pushUndo();
+                            clip.custom_bars = editedBars;
+                            clip.remix_pct = 0; clip.mirror = false; clip.transpose = 0; clip.chord_preset = "none";
+                            runLivePreview();
+                        },
+                        onRevert: () => { pushUndo(); delete clip.custom_bars; clip.remix_pct = -1; runLivePreview(); },
+                    });
+                } catch (err) {
+                    console.warn("Open Piano Roll failed:", err);
+                }
+            };
+
+            const addGeneratedEndingClip = async () => {
+                if (!Object.values(cachedAbcInputs || {}).some((v) => v && v.trim()) && state.timeline.length === 0) {
+                    alert("Load a song first before generating an ending.");
+                    return;
+                }
+                try {
+                    const resp = await api.fetchApi("/sheetsage2_abc_editor/generate_ending_clip", {
+                        method: "POST",
+                        headers: { "Content-Type": "application/json" },
+                        body: JSON.stringify({ ...buildRequestBody(), ending_style: state.header?.ending_picker || "flourish" }),
+                    });
+                    if (!resp.ok) return;
+                    const data = await resp.json();
+                    if (Array.isArray(data?.bars) && data.bars.length > 0) {
+                        pushUndo();
+                        state.timeline.push({
+                            id: `clip_end_${Date.now()}`, label: data.label || "outro",
+                            selected: false, sel_order: 0, remix_pct: 0, mirror: false, transpose: 0,
+                            chord_preset: "none", custom_chords: "", custom_bars: data.bars,
+                        });
+                        runLivePreview();
+                    }
+                } catch (err) {
+                    console.warn("Generate ending failed:", err);
+                }
+            };
+
+            const exportMidi = async () => {
+                if (!Object.values(cachedAbcInputs || {}).some((v) => v && v.trim())) return;
+                try {
+                    const resp = await api.fetchApi("/sheetsage2_abc_editor/export_midi", {
+                        method: "POST",
+                        headers: { "Content-Type": "application/json" },
+                        body: JSON.stringify(buildRequestBody()),
+                    });
+                    if (resp.ok) {
+                        const url = URL.createObjectURL(await resp.blob());
+                        const a = document.createElement("a");
+                        a.href = url;
+                        a.download = `${(state.header?.title || "sheetsage2_arrangement").replace(/\s+/g, "_")}.mid`;
+                        document.body.appendChild(a);
+                        a.click();
+                        a.remove();
+                        URL.revokeObjectURL(url);
+                    }
+                } catch (err) {
+                    console.warn("MIDI export failed:", err);
+                }
+            };
+
+            const flashSettings = (which, text) => {
+                settingsFlash = { which, text };
+                render();
+                setTimeout(() => {
+                    settingsFlash = null;
+                    render();
+                }, 1200);
+            };
+
+            const buildSettingsPreset = () => {
+                const defHeader = defaultState().header;
+                const headerCopy = {};
+                for (const k of Object.keys(defHeader)) {
+                    if (state.header && Object.prototype.hasOwnProperty.call(state.header, k)) {
+                        headerCopy[k] = state.header[k];
+                    }
+                }
+                return {
+                    format: "sheetsage2_abc_editor_settings",
+                    version: 1,
+                    saved_at: new Date().toISOString(),
+                    settings: {
+                        header: headerCopy,
+                        layout: {
+                            order: [...(state.layout?.order || [])],
+                            open: { ...(state.layout?.open || {}) },
+                            selected: { ...(state.layout?.selected || {}) },
+                        },
+                        seed_after_generate: state.seed_after_generate,
+                        cache_mode: normalizeCacheMode(state.cache_mode),
+                        daw_preset_pick: dawPresetPick,
+                        daw_custom_chords: dawCustomChords,
+                    },
+                };
+            };
+
+            const saveSettings = () => {
+                try {
+                    const preset = buildSettingsPreset();
+                    const blob = new Blob([JSON.stringify(preset, null, 2)], { type: "application/json" });
+                    const url = URL.createObjectURL(blob);
+                    const a = document.createElement("a");
+                    a.href = url;
+                    a.download = "sheetsage2_abc_editor_settings.json";
+                    document.body.appendChild(a);
+                    a.click();
+                    a.remove();
+                    URL.revokeObjectURL(url);
+                    flashSettings("save", "✓ Saved");
+                } catch (err) {
+                    alert("Could not save settings: " + (err?.message || err));
+                }
+            };
+
+            const applySettingsObject = (settings) => {
+                if (!settings || typeof settings !== "object" || (!settings.header && !settings.layout)) {
+                    throw new Error("File does not contain SheetSage2 ABC Editor settings.");
+                }
+                const defHdr = defaultState().header;
+                const incomingHdr = (settings.header && typeof settings.header === "object") ? settings.header : {};
+                const nextHdr = { ...defHdr };
+                for (const k of Object.keys(defHdr)) {
+                    if (Object.prototype.hasOwnProperty.call(incomingHdr, k) && incomingHdr[k] !== undefined && incomingHdr[k] !== null) {
+                        nextHdr[k] = incomingHdr[k];
+                    }
+                }
+                state.header = nextHdr;
+                const incomingLayout = (settings.layout && typeof settings.layout === "object") ? settings.layout : {};
+                state.layout = normalizeLayout({
+                    order: incomingLayout.order,
+                    open: incomingLayout.open,
+                    selected: incomingLayout.selected,
+                });
+                state.seed_after_generate = SEED_CONTROL_OPTIONS.includes(settings.seed_after_generate)
+                    ? settings.seed_after_generate
+                    : defaultState().seed_after_generate;
+                state.cache_mode = normalizeCacheMode(settings.cache_mode);
+                dawPresetPick = typeof settings.daw_preset_pick === "string" ? settings.daw_preset_pick : "none";
+                dawCustomChords = typeof settings.daw_custom_chords === "string" ? settings.daw_custom_chords : "";
+
+                // Settings-only load: keep timeline, manual ABC inputs, audio hashes/signature untouched.
+                syncSeedControlWidget();
+                synth.setInstrument(state.header.preview_instrument || "piano");
+                syncWidget();
+                render();
+                fetchCacheStatus();
+                runLivePreview();
+            };
+
+            const loadSettings = () => {
+                const inp = document.createElement("input");
+                inp.type = "file";
+                inp.accept = ".json,application/json";
+                inp.onchange = async () => {
+                    const file = inp.files?.[0];
+                    if (!file) return;
+                    try {
+                        const parsed = JSON.parse(await file.text());
+                        const settings = (parsed && typeof parsed === "object" && parsed.settings && typeof parsed.settings === "object")
+                            ? parsed.settings
+                            : parsed;
+                        applySettingsObject(settings);
+                        flashSettings("load", "✓ Loaded");
+                    } catch (err) {
+                        alert("Could not load settings: " + (err?.message || err));
+                    }
+                };
+                inp.click();
+            };
+
+            const importMidiFile = () => {
+                const inp = document.createElement("input");
+                inp.type = "file";
+                inp.accept = ".mid,.midi";
+                inp.onchange = async () => {
+                    const file = inp.files?.[0];
+                    if (!file) return;
+                    const bytes = new Uint8Array(await file.arrayBuffer());
+                    let bin = "";
+                    for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+                    try {
+                        const resp = await api.fetchApi("/sheetsage2_abc_editor/import_midi", {
+                            method: "POST",
+                            headers: { "Content-Type": "application/json" },
+                            body: JSON.stringify({ midi_b64: btoa(bin), filename: file.name }),
+                        });
+                        const data = await resp.json();
+                        if (!resp.ok || !data?.abc_text) { alert(data?.error || "Could not parse MIDI file."); return; }
+                        pushUndo();
+                        let targetSlot = "main";
+                        if ((cachedAbcInputs.main || "").trim()) {
+                            if (confirm(`MIDI imported (${data.bars} bars, Key ${data.key}, ${data.bpm} BPM).\n\nClick OK to ADD to Source Sections Pool, or Cancel to REPLACE Main.`)) {
+                                targetSlot = "append_1";
+                                for (let k = 1; k <= 9; k++) {
+                                    if (!(cachedAbcInputs[`append_${k}`] || "").trim()) { targetSlot = `append_${k}`; break; }
+                                }
+                            } else {
+                                state.timeline = []; state.sources_sig = ""; cachedAudioHashes = {}; state.audio_hashes = {};
+                            }
+                        }
+                        cachedAbcInputs = { ...cachedAbcInputs, [targetSlot]: data.abc_text };
+                        state.manual_abc_inputs = { ...(state.manual_abc_inputs || {}), [targetSlot]: data.abc_text };
+                        runLivePreview();
+                    } catch (err) {
+                        console.warn("MIDI import error:", err);
+                    }
+                };
+                inp.click();
+            };
+
+            const getSelectedIndicesInSelectionOrder = () => {
+                const pairs = [];
+                state.timeline.forEach((c, i) => {
+                    if (c.selected) pairs.push({ idx: i, order: Number(c.sel_order || i + 1) });
+                });
+                pairs.sort((a, b) => a.order - b.order);
+                return pairs.map((p) => p.idx);
+            };
+
+            const getTargetClipsIndices = () => {
+                const sel = getSelectedIndicesInSelectionOrder();
+                return sel.length > 0 ? sel : state.timeline.map((_, i) => i);
+            };
+
+            const renderPanelControlsBar = () => {
+                const bar = document.createElement("div");
+                bar.className = "ss2-panel-ctrl-bar";
+
+                const title = document.createElement("span");
+                title.className = "ss2-panel-ctrl-title";
+                title.textContent = "⊞ Panel Controls";
+                bar.appendChild(title);
+
+                const btns = document.createElement("div");
+                btns.className = "ss2-panel-ctrl-btns";
+
+                const mkCtrl = (txt, tip, fn, disabled = false) => {
+                    const b = document.createElement("button");
+                    b.className = "ss2-btn tiny";
+                    b.textContent = txt;
+                    b.title = tip;
+                    b.disabled = disabled;
+                    b.onclick = fn;
+                    return b;
+                };
+
+                const defLayout = defaultLayout();
+                const allSelected = DEFAULT_SECTION_ORDER.every((id) => Boolean(state.layout.selected?.[id]));
+                const noneSelected = DEFAULT_SECTION_ORDER.every((id) => !state.layout.selected?.[id]);
+                const selectedCollapsibleIds = COLLAPSIBLE_SECTION_IDS.filter((id) => Boolean(state.layout.selected?.[id]));
+                const allSelectedExpanded = selectedCollapsibleIds.length > 0 && selectedCollapsibleIds.every((id) => Boolean(state.layout.open[id]));
+                const allExpanded = COLLAPSIBLE_SECTION_IDS.every((id) => Boolean(state.layout.open[id]));
+                const isDefaultOrder = state.layout.order.every((id, i) => id === DEFAULT_SECTION_ORDER[i]);
+                const isDefaultOpen = COLLAPSIBLE_SECTION_IDS.every((id) => Boolean(state.layout.open[id]) === Boolean(defLayout.open[id]));
+                const isDefaultSelected = DEFAULT_SECTION_ORDER.every((id) => Boolean(state.layout.selected?.[id]) === Boolean(defLayout.selected[id]));
+                const isDefaultLayout = isDefaultOrder && isDefaultOpen && isDefaultSelected;
+
+                btns.appendChild(mkCtrl(
+                    "↺ Reset Panel Order",
+                    "Restore default section order, expanded states, and selection",
+                    () => {
+                        state.layout.order = [...DEFAULT_SECTION_ORDER];
+                        state.layout.open = { ...defLayout.open };
+                        state.layout.selected = { ...defLayout.selected };
+                        syncWidget(); render();
+                    },
+                    isDefaultLayout
+                ));
+                btns.appendChild(mkCtrl(
+                    "☑ Select All",
+                    "Select all sections",
+                    () => {
+                        for (const id of DEFAULT_SECTION_ORDER) state.layout.selected[id] = true;
+                        syncWidget(); render();
+                    },
+                    allSelected
+                ));
+                btns.appendChild(mkCtrl(
+                    "☐ Deselect All",
+                    "Deselect all sections",
+                    () => {
+                        for (const id of DEFAULT_SECTION_ORDER) state.layout.selected[id] = false;
+                        syncWidget(); render();
+                    },
+                    noneSelected
+                ));
+                btns.appendChild(mkCtrl(
+                    allSelectedExpanded ? "▸ Collapse Selected" : "▾ Expand Selected",
+                    allSelectedExpanded
+                        ? "Collapse all selected collapsible sections"
+                        : "Expand all selected collapsible sections",
+                    () => {
+                        const expand = !allSelectedExpanded;
+                        for (const id of selectedCollapsibleIds) state.layout.open[id] = expand;
+                        syncWidget(); render();
+                    },
+                    selectedCollapsibleIds.length === 0
+                ));
+                btns.appendChild(mkCtrl(
+                    allExpanded ? "▸ Collapse All" : "▾ Expand All",
+                    allExpanded ? "Collapse all collapsible sections" : "Expand all collapsible sections",
+                    () => {
+                        const expand = !allExpanded;
+                        for (const id of COLLAPSIBLE_SECTION_IDS) state.layout.open[id] = expand;
+                        syncWidget(); render();
+                    }
+                ));
+                btns.appendChild(mkCtrl(
+                    isExpandedFit ? "⇕ Contract View" : "⇕ Fit View",
+                    isExpandedFit ? "Restore previous node height" : "Expand node view height to show all clips & drawers without scrolling",
+                    () => toggleFitNode()
+                ));
+
+                bar.appendChild(btns);
+                return bar;
+            };
+
+            const render = () => {
+                const prevScroll = root.querySelector(":scope > .ss2-sections-scroll");
+                if (prevScroll) lastSectionsScroll = prevScroll.scrollTop;
+                const savedSectionsScroll = lastSectionsScroll;
+
+                root.innerHTML = "";
+                const stats = cachedPayload?.stats || {};
+                const selOrderList = getSelectedIndicesInSelectionOrder();
+                const selectedCount = selOrderList.length;
+                let inputToRefocus = null;
+
+                // Only append inputs that are actually connected appear in the "ABC from inputs" panel.
+                const connectedAudioAppendSlots = [];
+                if (Array.isArray(node.inputs)) {
+                    for (let k = 1; k <= 9; k++) {
+                        const inp = node.inputs.find((x) => x.name === `audio_abc_append_${k}`);
+                        if (inp && inp.link != null) connectedAudioAppendSlots.push(`append_${k}`);
+                    }
+                }
+
+                const ctx = {
+                    state,
+                    stats,
+                    sources: cachedPayload?.sources || {},
+                    outputAbc: cachedPayload?.output_abc || "",
+                    instLyrics: cachedPayload?.inst_lyrics || "",
+                    instLockOn: Boolean(state.header?.inst_lock),
+                    curMode: String(getWidgetVal("abc_input_transcription_mode", "melody")),
+                    tCache: stats.transcription_cache || null,
+                    cachedAudioHashes,
+                    cacheEntryCount,
+                    cacheMode: normalizeCacheMode(state.cache_mode),
+                    userPresets,
+                    dawPresetPick,
+                    dawCustomChords,
+                    showPasteDrawer,
+                    showDawAbcDrawer,
+                    showCacheDrawer,
+                    showLyricsDrawer,
+                    seedValue: getSeedValue(),
+                    seedControlMode: getSeedControlMode(),
+                    isExpandedFit,
+                    activePlayIdx,
+                    openSplitClipId,
+                    lastFocusTarget,
+                    selOrderList,
+                    selectedCount,
+                    scopeLabel: selectedCount > 0 ? `Selected (${selectedCount})` : "All",
+                    undoCount: undoStack.length,
+                    redoCount: redoStack.length,
+                    synth,
+                    enableAutoSelect,
+                    getGlobalRemixPct,
+                    getTargetClipsIndices,
+                    getClipBarInfo,
+                    setSeedValue, setSeedControlMode, randomizeSeed,
+                    setCacheMode,
+                    pushUndo, performUndo, performRedo, runLivePreview, syncWidget,
+                    resetToOriginalMain,
+                    resetTimelineOnly: () => { pushUndo(); state.timeline = []; state.sources_sig = ""; runLivePreview(); },
+                    togglePasteDrawer: () => {
+                        showPasteDrawer = !showPasteDrawer;
+                        if (showPasteDrawer) {
+                            manualAbcDrafts = {};
+                            displayAbcStatus = {};
+                        }
+                        render();
+                    },
+                    toggleDawAbcDrawer: () => { showDawAbcDrawer = !showDawAbcDrawer; render(); },
+                    toggleCacheDrawer: () => { showCacheDrawer = !showCacheDrawer; render(); },
+                    toggleLyricsDrawer: () => { showLyricsDrawer = !showLyricsDrawer; render(); },
+                    saveSettings, loadSettings, settingsFlash,
+                    importMidiFile, exportMidi, clearAbcCache, toggleFitNode,
+                    setDawPresetPick: (v) => { dawPresetPick = v; render(); },
+                    setDawCustomChords: (v) => { dawCustomChords = v; },
+                    setUserPresets: (u) => { userPresets = u; render(); },
+                    setOpenSplitClipId: (v) => { openSplitClipId = v; render(); },
+                    setLastFocusTarget: (v) => { lastFocusTarget = v; },
+                    mergeClipsByIndices, openClipPianoRoll, addGeneratedEndingClip,
+                    togglePlay: async (playBtn) => {
+                        if (synth.isPlaying) { synth.stop(() => { activePlayIdx = -1; render(); }); return; }
+                        if (document.activeElement && root.contains(document.activeElement)) document.activeElement.blur();
+                        playBtn.disabled = true;
+                        playBtn.textContent = "⏳ Syncing...";
+                        await runLivePreview();
+                        synth.play(
+                            cachedPayload?.playback,
+                            (secIdx) => {
+                                activePlayIdx = secIdx;
+                                root.querySelectorAll(".ss2-clip").forEach((c, idx) => c.classList.toggle("active-play", idx === secIdx));
+                            },
+                            () => { activePlayIdx = -1; render(); }
+                        );
+                        render();
+                    },
+                    selectAllClips: () => { state.timeline.forEach((c) => { c.selected = true; c.sel_order = ++selOrderCounter; }); render(); },
+                    clearClipSelection: () => { state.timeline.forEach((c) => { c.selected = false; c.sel_order = 0; }); render(); },
+                    toggleClipSelect: (clip, checked) => { clip.selected = checked; clip.sel_order = checked ? ++selOrderCounter : 0; render(); },
+                    duplicateClips: (mirror) => {
+                        pushUndo();
+                        const idxs = mirror ? getTargetClipsIndices().reverse() : getTargetClipsIndices();
+                        const clones = idxs.map((i, k) => {
+                            const c = JSON.parse(JSON.stringify(state.timeline[i]));
+                            c.id = `clip_${Date.now()}_${mirror ? "m" : ""}${k}_${Math.random().toString(36).slice(2, 5)}`;
+                            if (mirror) {
+                                if (Array.isArray(c.custom_bars) && c.custom_bars.length) { c.custom_bars = c.custom_bars.slice().reverse(); c.mirror = false; }
+                                else c.mirror = !c.mirror;
+                            }
+                            c.selected = false; c.sel_order = 0;
+                            return c;
+                        });
+                        state.timeline.push(...clones);
+                        runLivePreview();
+                    },
+                    flipClips: () => {
+                        pushUndo();
+                        const idxs = getTargetClipsIndices();
+                        const reversed = idxs.map((i) => state.timeline[i]).reverse();
+                        reversed.forEach((c) => {
+                            if (Array.isArray(c.custom_bars) && c.custom_bars.length) c.custom_bars = c.custom_bars.slice().reverse();
+                            else c.mirror = !c.mirror;
+                        });
+                        idxs.forEach((origPos, k) => { state.timeline[origPos] = reversed[k]; });
+                        runLivePreview();
+                    },
+                    deleteSelectedClips: () => { pushUndo(); state.timeline = state.timeline.filter((c) => !c.selected); runLivePreview(); },
+                    splitClipAtBar: (clip, idx, splitAt) => {
+                        pushUndo();
+                        const leftClip = JSON.parse(JSON.stringify(clip));
+                        const rightClip = JSON.parse(JSON.stringify(clip));
+                        leftClip.id = `clip_${Date.now()}_L`; rightClip.id = `clip_${Date.now()}_R`;
+                        leftClip.selected = false; rightClip.selected = false; leftClip.sel_order = 0; rightClip.sel_order = 0;
+                        if (Array.isArray(clip.custom_bars) && clip.custom_bars.length >= 2) {
+                            leftClip.custom_bars = clip.custom_bars.slice(0, splitAt);
+                            rightClip.custom_bars = clip.custom_bars.slice(splitAt);
+                        } else {
+                            let acc = 0;
+                            const leftSegs = [], rightSegs = [];
+                            for (const seg of (clip.segments || [])) {
+                                const segLen = Math.max(0, seg.end_bar - seg.start_bar);
+                                if (acc + segLen <= splitAt) leftSegs.push({ ...seg });
+                                else if (acc >= splitAt) rightSegs.push({ ...seg });
+                                else {
+                                    const cutInside = splitAt - acc;
+                                    leftSegs.push({ ...seg, end_bar: seg.start_bar + cutInside });
+                                    rightSegs.push({ ...seg, start_bar: seg.start_bar + cutInside });
+                                }
+                                acc += segLen;
+                            }
+                            leftClip.segments = leftSegs;
+                            rightClip.segments = rightSegs;
+                        }
+                        state.timeline.splice(idx, 1, leftClip, rightClip);
+                        openSplitClipId = null;
+                        runLivePreview();
+                    },
+                    moveSection: (secId, delta) => {
+                        const ord = state.layout.order;
+                        const idx = ord.indexOf(secId);
+                        const tgt = idx + delta;
+                        if (idx === -1 || tgt < 0 || tgt >= ord.length) return;
+                        [ord[idx], ord[tgt]] = [ord[tgt], ord[idx]];
+                        syncWidget(); render();
+                    },
+                    reorderSectionTo: (srcId, targetId) => {
+                        if (!srcId || !targetId || srcId === targetId) return;
+                        const ord = state.layout.order;
+                        const fromIdx = ord.indexOf(srcId);
+                        const toIdx = ord.indexOf(targetId);
+                        if (fromIdx === -1 || toIdx === -1) return;
+                        const [moved] = ord.splice(fromIdx, 1);
+                        ord.splice(toIdx, 0, moved);
+                        syncWidget(); render();
+                    },
+                    toggleSectionSelect: (secId, checked) => {
+                        state.layout.selected[secId] = Boolean(checked);
+                        syncWidget(); render();
+                    },
+                    toggleSectionOpen: (secId) => { state.layout.open[secId] = !state.layout.open[secId]; syncWidget(); render(); },
+                    onInputRefocus: (el) => { inputToRefocus = el; },
+                };
+
+                root.classList.toggle("ss2-fit-view", isExpandedFit);
+
+                const appendSection = (container, secId, idx) => {
+                    const el = buildSection(secId, idx, ctx);
+                    if (!el) return;
+                    el.dataset.secId = secId;
+                    container.appendChild(el);
+                    if (secId === "abc_controls") {
+                        if (showPasteDrawer) {
+                            const visibleSlots = ["main", ...connectedAudioAppendSlots];
+                            const sourceBlocks = visibleSlots.map((slot) => {
+                                const isMain = slot === "main";
+                                const inputName = isMain ? "audio_abc_main" : `audio_abc_${slot}`;
+                                const idxNum = isMain ? "" : slot.replace("append_", "");
+                                const keycapDigits = { "1": "1️⃣", "2": "2️⃣", "3": "3️⃣", "4": "4️⃣", "5": "5️⃣", "6": "6️⃣", "7": "7️⃣", "8": "8️⃣", "9": "9️⃣" };
+                                const title = isMain
+                                    ? "⭐ ABC from audio_abc_main"
+                                    : `${keycapDigits[idxNum] || "#"} ABC from ${inputName}`;
+                                return {
+                                    slot,
+                                    title,
+                                    draftAbc: Object.prototype.hasOwnProperty.call(manualAbcDrafts, slot)
+                                        ? manualAbcDrafts[slot]
+                                        : (cachedAbcInputs?.[slot] || ""),
+                                    status: displayAbcStatus?.[slot] || null,
+                                };
+                            });
+                            container.appendChild(renderManualPasteDrawer({
+                                sources: sourceBlocks,
+                                onDraftChange: (slot, v) => { manualAbcDrafts[slot] = v; },
+                                onValidateAbc: (slot, txt) => validateManualAbc(slot, txt),
+                            }));
+                        }
+                        if (showDawAbcDrawer) {
+                            container.appendChild(renderDawAbcDrawer({
+                                outputAbc: cachedPayload?.output_abc || "",
+                                unitLength: String(state.header?.unit_length || "auto"),
+                                onChangeUnitLength: (v) => {
+                                    pushUndo();
+                                    state.header.unit_length = v;
+                                    runLivePreview();
+                                },
+                            }));
+                        }
+                        if (showCacheDrawer) {
+                            container.appendChild(renderCacheDrawer({
+                                cacheMode: normalizeCacheMode(state.cache_mode),
+                                cacheCount: cacheEntryCount,
+                                radioName: `ss2-cache-mode-${node.id ?? "node"}`,
+                                onSetCacheMode: (m) => setCacheMode(m),
+                                onClearCache: () => clearAbcCache(),
+                            }));
+                        }
+                    }
+                    if (secId === "instrumental_lock" && showLyricsDrawer) {
+                        container.appendChild(renderInstLyricsDrawer({
+                            instLyrics: cachedPayload?.inst_lyrics || "",
+                        }));
+                    }
+                };
+
+                // Global Controls is permanently fixed at the very top
+                // (non-draggable, non-selectable, non-collapsible)
+                appendSection(root, "global_controls", -1);
+
+                // Global Seed for Remix %s is permanently fixed between Global Controls and Panel Controls
+                appendSection(root, "seed_controls", -1);
+
+                // Panel Controls stays permanently fixed directly below Global Controls / Seed
+                root.appendChild(renderPanelControlsBar());
+
+                // One single scrollable list containing all remaining sections in state.layout.order
+                const order = state.layout.order;
+                const scrollArea = document.createElement("div");
+                scrollArea.className = "ss2-sections-scroll";
+                scrollArea.onscroll = () => { lastSectionsScroll = scrollArea.scrollTop; };
+                order.forEach((secId, idx) => appendSection(scrollArea, secId, idx));
+                root.appendChild(scrollArea);
+
+                const restoreScroll = () => {
+                    const scrollNow = root.querySelector(":scope > .ss2-sections-scroll");
+                    if (scrollNow) scrollNow.scrollTop = savedSectionsScroll;
+                };
+
+                restoreScroll();
+                requestAnimationFrame(() => {
+                    restoreScroll();
+                    if (inputToRefocus) { try { inputToRefocus.focus({ preventScroll: true }); } catch (_) {} }
+                });
+            };
+
+            const origConnectionsChange = node.onConnectionsChange;
+            node.onConnectionsChange = function () {
+                if (origConnectionsChange) origConnectionsChange.apply(this, arguments);
+                syncDynamicAppendInputs(node);
+                render();
+            };
+
+            const origConfigure = node.onConfigure;
+            node.onConfigure = function () {
+                if (origConfigure) origConfigure.apply(this, arguments);
+                syncDynamicAppendInputs(node);
+                loadStateFromWidget();
+                syncSeedControlWidget();
+                synth.setInstrument(state.header?.preview_instrument || "piano");
+                cachedAbcInputs = state.manual_abc_inputs || {};
+                cachedAudioHashes = state.audio_hashes || {};
+                manualAbcDrafts = {};
+                displayAbcStatus = {};
+                selOrderCounter = state.timeline.reduce((mx, c) => Math.max(mx, Number(c.sel_order || 0)), 0);
+                fetchCacheStatus();
+                setTimeout(() => runLivePreview(), 150);
+            };
+
+            const origExecuted = node.onExecuted;
+            node.onExecuted = function (output) {
+                if (origExecuted) origExecuted.apply(this, arguments);
+                const payload = output?.editor_payload?.[0];
+                if (payload) applyPayload(payload);
+            };
+
+            api.addEventListener("sheetsage2_abc_editor.sync", (ev) => {
+                const detail = ev?.detail;
+                if (detail && String(detail.node_id) === String(node.id)) applyPayload(detail.payload);
+            });
+
+            if (seedW) {
+                const origCb = seedW.callback;
+                seedW.callback = function () {
+                    const resCb = origCb ? origCb.apply(this, arguments) : undefined;
+                    const inp = root.querySelector(".ss2-seed-input");
+                    if (inp && document.activeElement !== inp) inp.value = String(getSeedValue());
+                    runLivePreview();
+                    return resCb;
+                };
+            }
+
+            const modeW = node.widgets?.find((x) => x.name === "abc_input_transcription_mode");
+            if (modeW) {
+                const origModeCb = modeW.callback;
+                modeW.callback = function () {
+                    if (origModeCb) origModeCb.apply(this, arguments);
+                    render();
+                };
+            }
+
+            node.setSize([Math.max(node.size?.[0] || 900, 900), Math.max(node.size?.[1] || 1040, 1040)]);
+            setTimeout(() => syncDynamicAppendInputs(node), 0);
+            render();
+            return res;
+        };
+    },
+});

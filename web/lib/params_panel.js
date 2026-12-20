@@ -1,0 +1,670 @@
+import { hexToRgba } from "./synth.js";
+
+export const MULTIPLIER_OPTIONS = [
+    ["0.25", "0.25x"],
+    ["0.5", "0.5x"],
+    ["0.75", "0.75x"],
+    ["1", "1.0x"],
+    ["1.25", "1.25x"],
+    ["1.5", "1.5x"],
+    ["1.75", "1.75x"],
+    ["2", "2.0x"],
+    ["2.25", "2.25x"],
+    ["2.5", "2.5x"],
+    ["2.75", "2.75x"],
+    ["3", "3.0x"],
+    ["3.25", "3.25x"],
+    ["3.5", "3.5x"],
+    ["3.75", "3.75x"],
+    ["4", "4.0x"],
+];
+
+const VOICE_MODE_OPTIONS = [
+    ["both", "Vocal + Ins + Chords (Standard)"],
+    ["inst_takeover", "Inst. Takeover (Vocal->Ins + Mute Vocal)"],
+    ["inst_fill_rests", "Inst. Fill Rests (Keep Ins + Fill from Vocal)"],
+    ["inst_takeover_no_chords", "Inst. Takeover — No Chords (YuE2 melody)"],
+    ["ins_only", "Ins Only + Chords (Mute Vocal)"],
+    ["melody_only", "Melody Only (Both Voices, No Chords)"],
+    ["vocal_only", "Vocal Only + Chords (Mute Ins)"],
+    ["spoken_word", "Chords Only (Spoken Word)"],
+];
+
+const INSTRUMENTAL_VOICE_MODES = new Set([
+    "inst_takeover",
+    "inst_fill_rests",
+    "inst_takeover_no_chords",
+    "ins_only",
+    "spoken_word",
+]);
+
+const INSTRUMENTAL_LOCK_TOOLTIP = "Anti-Vocal Instrumental Mode: moves Vocal melody into V: Ins, replaces V: Vocal with explicit z rests, neutralizes % verse/chorus tags, and outputs synced [instrumental] tags!";
+
+export function renderInstrumentalLockPanel({
+    state,
+    showPanel,
+    isLocked,
+    showLyricsDrawer = false,
+    onToggleLyricsDrawer = null,
+    onToggleShow,
+    onToggleLock,
+    onParamChange,
+    enableAutoSelect,
+    headerExtras = null,
+    setupDrag = null,
+}) {
+    const panel = document.createElement("div");
+    panel.className = "ss2-panel ss2-panel-instrlock";
+    const hdr = document.createElement("div");
+    hdr.className = `ss2-panel-header ss2-panel-hdr-instrlock${showPanel ? "" : " collapsed"}`;
+
+    const hdrLeft = document.createElement("div");
+    hdrLeft.className = "ss2-hdr-left";
+    if (headerExtras?.gripEl) hdrLeft.appendChild(headerExtras.gripEl);
+    const titleSpan = document.createElement("span");
+    titleSpan.textContent = "🛡 ABC Instrumental Lock";
+    hdrLeft.appendChild(titleSpan);
+    hdr.appendChild(hdrLeft);
+
+    const hdrRight = document.createElement("div");
+    hdrRight.className = "ss2-hdr-right";
+
+    const lockBtn = document.createElement("button");
+    lockBtn.className = `ss2-btn tiny${isLocked ? " inst-on" : ""}`;
+    lockBtn.textContent = isLocked ? "🛡 Instrumental Lock: ON" : "🛡 Instrumental Lock: OFF";
+    lockBtn.title = INSTRUMENTAL_LOCK_TOOLTIP;
+    lockBtn.onclick = (e) => {
+        e.stopPropagation();
+        onToggleLock();
+    };
+    hdrRight.appendChild(lockBtn);
+
+    if (headerExtras?.toolsEl) hdrRight.appendChild(headerExtras.toolsEl);
+
+    const caret = document.createElement("span");
+    caret.textContent = showPanel ? "▾" : "▸";
+    hdrRight.appendChild(caret);
+
+    hdr.appendChild(hdrRight);
+    hdr.onclick = onToggleShow;
+    if (typeof setupDrag === "function") setupDrag(panel, hdr);
+    panel.appendChild(hdr);
+
+    if (!showPanel) return panel;
+
+    const groupsWrap = document.createElement("div");
+    groupsWrap.className = "ss2-param-groups";
+
+    const grp = document.createElement("div");
+    grp.className = "ss2-param-group";
+    grp.style.borderLeftColor = "#10b981";
+    grp.style.background = hexToRgba("#10b981", 0.06);
+    const ttl = document.createElement("div");
+    ttl.className = "ss2-param-group-title";
+    ttl.style.color = "#10b981";
+    ttl.textContent = "Voices & Anti-Vocal Guard";
+    grp.appendChild(ttl);
+    const groupBody = document.createElement("div");
+    groupBody.className = "ss2-instrlock-group-body";
+    const sub = document.createElement("div");
+    sub.className = "ss2-param-subgrid";
+    groupBody.appendChild(sub);
+    grp.appendChild(groupBody);
+    groupsWrap.appendChild(grp);
+
+    const addField = (label, helpText, el) => {
+        const f = document.createElement("div");
+        f.className = "ss2-field";
+        const lbl = document.createElement("label");
+        lbl.innerHTML = `<span>${label}</span><span class="ss2-help" title="${helpText}">?</span>`;
+        f.appendChild(lbl);
+        f.appendChild(el);
+        sub.appendChild(f);
+    };
+
+    const mkSelect = (opts, val, onChange, extra = {}) => {
+        const sel = document.createElement("select");
+        sel.className = "ss2-select";
+        let matchedValue = null;
+        for (const [v, lbl] of opts) {
+            const o = document.createElement("option");
+            o.value = v;
+            o.textContent = lbl;
+            if (matchedValue === null && String(v) === String(val)) {
+                o.selected = true;
+                matchedValue = String(v);
+            }
+            sel.appendChild(o);
+        }
+        if (matchedValue !== null) sel.value = matchedValue;
+        sel.onchange = () => {
+            onParamChange(() => onChange(sel.value));
+        };
+        if (extra.disabled) {
+            sel.disabled = true;
+            sel.style.opacity = "0.65";
+        }
+        if (extra.title) sel.title = extra.title;
+        return sel;
+    };
+
+    const h = state.header;
+    const rawVm = String(h.voice_mode || "both");
+    const effVm = isLocked
+        ? (INSTRUMENTAL_VOICE_MODES.has(rawVm) ? rawVm : "inst_takeover")
+        : rawVm;
+    const voiceOpts = isLocked
+        ? VOICE_MODE_OPTIONS.filter(([v]) => INSTRUMENTAL_VOICE_MODES.has(v))
+        : VOICE_MODE_OPTIONS;
+    addField(
+        "V: Voice Mode",
+        isLocked
+            ? "Instrumental Lock is ON: Voice Mode is limited to instrumental modes. Turning the lock OFF restores your previous non-instrumental choice unless you change it here."
+            : "Choose how V: Vocal & V: Ins are emitted. 'Inst. Takeover' moves Vocal melody into Ins and mutes V: Vocal.",
+        mkSelect(voiceOpts, effVm, (v) => (h.voice_mode = v), {
+            title: isLocked ? "Limited to instrumental voice modes while Instrumental Lock is ON" : "",
+        })
+    );
+
+    const effNeutralize = isLocked ? true : Boolean(h.neutralize_vocal_labels);
+    addField(
+        "Neutralize Labels",
+        "Rewrite % verse/% chorus/% bridge to % instrumental/% solo/% interlude in output ABC so YuE2 doesn't expect a singer.",
+        mkSelect(
+            [["false", "No (Keep Labels)"], ["true", "Yes (Instrumental Tags)"]],
+            String(effNeutralize),
+            (v) => (h.neutralize_vocal_labels = v === "true"),
+            isLocked ? { disabled: true, title: "Forced ON while Instrumental Lock is ON" } : {}
+        )
+    );
+
+    const effExplicitZ = isLocked ? true : Boolean(h.explicit_z_rests_in_vocal);
+    addField(
+        "Explicit 'z' in Vocal",
+        "Emit explicit per-bar z32 rests instead of compressed Z4 rests on un-chorded empty bars.",
+        mkSelect(
+            [["false", "No (Compact Z)"], ["true", "Yes (Explicit z Rests)"]],
+            String(effExplicitZ),
+            (v) => (h.explicit_z_rests_in_vocal = v === "true"),
+            isLocked ? { disabled: true, title: "Forced ON while Instrumental Lock is ON" } : {}
+        )
+    );
+
+    const lyricsBtn = document.createElement("button");
+    lyricsBtn.className = `ss2-btn ss2-instrlock-lyrics-btn${showLyricsDrawer ? " primary" : ""}`;
+    lyricsBtn.textContent = "📝 Instrumental Lyrics";
+    lyricsBtn.title = "Show/hide the Instrumental Lyrics panel below ABC Instrumental Lock (synced inst_lyrics tags)";
+    lyricsBtn.onclick = (e) => {
+        e.stopPropagation();
+        onToggleLyricsDrawer?.();
+    };
+    groupBody.appendChild(lyricsBtn);
+
+    panel.appendChild(groupsWrap);
+
+    if (isLocked) {
+        const note = document.createElement("div");
+        note.className = "ss2-instrlock-note";
+        note.textContent = "Instrumental Lock is ON — Voice Mode is limited to instrumental modes; Neutralize Labels and Explicit 'z' in Vocal are forced ON. Turning it OFF restores your previous raw selections.";
+        panel.appendChild(note);
+    }
+
+    return panel;
+}
+
+export function renderParamsPanel({
+    state,
+    showParams,
+    onToggleShow,
+    onParamChange,
+    enableAutoSelect,
+    headerExtras = null,
+    setupDrag = null,
+}) {
+    const paramPanel = document.createElement("div");
+    paramPanel.className = "ss2-panel ss2-panel-params";
+    const paramHdr = document.createElement("div");
+    paramHdr.className = `ss2-panel-header ss2-panel-hdr-params${showParams ? "" : " collapsed"}`;
+
+    const hdrLeft = document.createElement("div");
+    hdrLeft.className = "ss2-hdr-left";
+    if (headerExtras?.gripEl) hdrLeft.appendChild(headerExtras.gripEl);
+    const paramTitle = document.createElement("span");
+    paramTitle.textContent = "🔗 Appends Rules";
+    hdrLeft.appendChild(paramTitle);
+    paramHdr.appendChild(hdrLeft);
+
+    const paramRight = document.createElement("div");
+    paramRight.className = "ss2-hdr-right";
+
+    if (headerExtras?.toolsEl) paramRight.appendChild(headerExtras.toolsEl);
+
+    const paramCaret = document.createElement("span");
+    paramCaret.textContent = showParams ? "▾" : "▸";
+    paramRight.appendChild(paramCaret);
+
+    paramHdr.appendChild(paramRight);
+    paramHdr.onclick = onToggleShow;
+    if (typeof setupDrag === "function") setupDrag(paramPanel, paramHdr);
+    paramPanel.appendChild(paramHdr);
+
+    if (!showParams) return paramPanel;
+
+    const groupsWrap = document.createElement("div");
+    groupsWrap.className = "ss2-param-groups";
+
+    const mkGroup = (title, accentHex) => {
+        const grp = document.createElement("div");
+        grp.className = "ss2-param-group";
+        grp.style.borderLeftColor = accentHex;
+        grp.style.background = hexToRgba(accentHex, 0.06);
+        const ttl = document.createElement("div");
+        ttl.className = "ss2-param-group-title";
+        ttl.style.color = accentHex;
+        ttl.textContent = title;
+        grp.appendChild(ttl);
+        const sub = document.createElement("div");
+        sub.className = "ss2-param-subgrid";
+        grp.appendChild(sub);
+        groupsWrap.appendChild(grp);
+        return sub;
+    };
+
+    const addField = (targetGrid, label, helpText, el) => {
+        const f = document.createElement("div");
+        f.className = "ss2-field";
+        const lbl = document.createElement("label");
+        lbl.innerHTML = `<span>${label}</span><span class="ss2-help" title="${helpText}">?</span>`;
+        f.appendChild(lbl);
+        f.appendChild(el);
+        targetGrid.appendChild(f);
+    };
+
+    const mkInput = (type, val, onChange, extra = {}) => {
+        const inp = document.createElement("input");
+        inp.className = "ss2-input";
+        inp.type = type;
+        inp.value = val;
+        Object.assign(inp, extra);
+        enableAutoSelect(inp);
+        inp.onchange = () => {
+            onParamChange(() => onChange(inp.value));
+        };
+        return inp;
+    };
+
+    const matchesOption = (optVal, curVal) => {
+        const sv = String(optVal);
+        const sc = String(curVal);
+        if (sv === sc) return true;
+        if (sv.trim() === "" || sc.trim() === "") return false;
+        const nv = Number(sv);
+        const nc = Number(sc);
+        return Number.isFinite(nv) && Number.isFinite(nc) && nv === nc;
+    };
+
+    const mkSelect = (opts, val, onChange) => {
+        const sel = document.createElement("select");
+        sel.className = "ss2-select";
+        let matchedValue = null;
+        for (const [v, lbl] of opts) {
+            const o = document.createElement("option");
+            o.value = v;
+            o.textContent = lbl;
+            if (matchedValue === null && matchesOption(v, val)) {
+                o.selected = true;
+                matchedValue = String(v);
+            }
+            sel.appendChild(o);
+        }
+        if (matchedValue !== null) sel.value = matchedValue;
+        sel.onchange = () => {
+            onParamChange(() => onChange(sel.value));
+        };
+        return sel;
+    };
+
+    const h = state.header;
+
+    const gApp = mkGroup("Appends & Timeline Rules", "#f59e0b");
+    addField(
+        gApp,
+        "Conform Append Keys",
+        "Automatically transpose appended ABCs (append_1..9) into Main's key so transitions sound seamless.",
+        mkSelect([["true", "Yes (Auto-Match Key)"], ["false", "No (Keep Each Key)"]], String(h.conform_append_keys), (v) => (h.conform_append_keys = v === "true"))
+    );
+    addField(
+        gApp,
+        "Auto-Append Inputs",
+        "Automatically include connected audio_abc_append_1..9 sections on initial load.",
+        mkSelect([["true", "Yes"], ["false", "No (Manual Add)"]], String(h.auto_append_connected), (v) => (h.auto_append_connected = v === "true"))
+    );
+    addField(
+        gApp,
+        "Auto-Reset New Song",
+        "Automatically rebuild the timeline when audio_abc_main changes to a different song.",
+        mkSelect([["true", "Yes (Recommended)"], ["false", "No (Keep Manual Clips)"]], String(h.auto_reset_on_new_input ?? true), (v) => (h.auto_reset_on_new_input = v === "true"))
+    );
+    addField(
+        gApp,
+        "Auto-Extend Remix %",
+        "Remix % applied to extra bars added when Duration Mode auto-extends bars.",
+        mkInput("number", h.auto_extend_remix_pct ?? 20, (v) => (h.auto_extend_remix_pct = Math.max(0, Math.min(100, Number(v || 0)))), { min: 0, max: 100 })
+    );
+
+    paramPanel.appendChild(groupsWrap);
+    return paramPanel;
+}
+
+export function renderManualPasteDrawer({
+    sources = [],
+    onDraftChange = null,
+    onValidateAbc = null,
+}) {
+    const pPanel = document.createElement("div");
+    pPanel.className = "ss2-panel ss2-panel-manual";
+    const hdr = document.createElement("div");
+    hdr.className = "ss2-panel-header ss2-panel-hdr-manual";
+    hdr.style.cursor = "default";
+    hdr.textContent = "ABC from audio input connectors (manually edit or paste your own to use without audio inputs)";
+    pPanel.appendChild(hdr);
+
+    const blocks = (Array.isArray(sources) && sources.length > 0)
+        ? sources
+        : [{ slot: "main", title: "⭐ ABC from audio_abc_main", draftAbc: "", status: null }];
+
+    for (const src of blocks) {
+        const slot = src.slot || "main";
+        const isMain = slot === "main";
+        const inputName = isMain ? "audio_abc_main" : `audio_abc_${slot}`;
+
+        const block = document.createElement("div");
+        block.className = "ss2-abc-source-block";
+        block.dataset.slot = slot;
+
+        const titleEl = document.createElement("div");
+        titleEl.className = "ss2-abc-source-title";
+        titleEl.textContent = src.title || (isMain ? "⭐ ABC from audio_abc_main" : `ABC from ${inputName}`);
+        if (!isMain) titleEl.style.color = "#a5b4fc";
+        block.appendChild(titleEl);
+
+        const ta = document.createElement("textarea");
+        ta.className = `ss2-textarea ${isMain ? "ss2-main-abc-textarea" : "ss2-append-abc-textarea"}`;
+        ta.placeholder = isMain
+            ? "Paste or edit SheetSage2 ABC notation here..."
+            : `Paste or edit SheetSage2 ABC for ${inputName}...`;
+        ta.value = src.draftAbc || "";
+        ta.spellcheck = false;
+        ta.oninput = () => { onDraftChange?.(slot, ta.value); };
+        block.appendChild(ta);
+
+        const actions = document.createElement("div");
+        actions.className = "ss2-abc-main-actions";
+
+        const statusEl = document.createElement("span");
+        statusEl.className = "ss2-abc-main-status";
+        const setLocalStatus = (kind, text) => {
+            statusEl.textContent = text || "";
+            statusEl.style.color = kind === "ok" ? "#86efac" : kind === "error" ? "#fca5a5" : kind === "info" ? "#93c5fd" : "#94a3b8";
+        };
+        if (src.status && src.status.text) setLocalStatus(src.status.kind, src.status.text);
+
+        const pasteBtn = document.createElement("button");
+        pasteBtn.className = "ss2-btn";
+        pasteBtn.textContent = "📋 Paste ABC";
+        pasteBtn.title = `Paste ABC from clipboard into the ${inputName} textbox (click Validate ABC and parse to use it)`;
+        pasteBtn.onclick = async () => {
+            let txt = "";
+            try {
+                if (navigator.clipboard?.readText) txt = await navigator.clipboard.readText();
+            } catch (_) {}
+            if (!txt || !txt.trim()) {
+                const manual = window.prompt(`Paste SheetSage2 ABC notation for ${inputName} here:`);
+                if (manual === null) return;
+                txt = manual;
+            }
+            if (!txt || !txt.trim()) {
+                setLocalStatus("error", "⚠ Clipboard is empty.");
+                return;
+            }
+            ta.value = txt;
+            onDraftChange?.(slot, txt);
+            setLocalStatus("info", "Pasted from clipboard — click Validate ABC and parse to confirm and load it.");
+            try { ta.focus(); } catch (_) {}
+        };
+
+        const copyBtn = document.createElement("button");
+        copyBtn.className = "ss2-btn";
+        copyBtn.textContent = "📋 Copy ABC";
+        copyBtn.title = `Copy the ABC from ${inputName} (current textbox content) to clipboard`;
+        copyBtn.onclick = () => {
+            const txt = ta.value || "";
+            if (txt) navigator.clipboard?.writeText(txt);
+            copyBtn.textContent = "✓ Copied";
+            setTimeout(() => {
+                if (copyBtn.isConnected) copyBtn.textContent = "📋 Copy ABC";
+            }, 1000);
+        };
+
+        const validateBtn = document.createElement("button");
+        validateBtn.className = "ss2-btn primary";
+        validateBtn.textContent = "✓ Validate ABC and parse";
+        validateBtn.title = isMain
+            ? "Validate the ABC in this textbox; if valid, use it as Main ABC for the regular node functions"
+            : `Validate the ABC in this textbox; if valid, use it as manual ABC for ${inputName}`;
+        let validating = false;
+        validateBtn.onclick = async () => {
+            if (validating || typeof onValidateAbc !== "function") return;
+            validating = true;
+            const txt = ta.value;
+            onDraftChange?.(slot, txt);
+            validateBtn.disabled = true;
+            validateBtn.textContent = "⏳ Validating...";
+            setLocalStatus("info", "");
+            let res = null;
+            try {
+                res = await onValidateAbc(slot, txt);
+            } catch (err) {
+                res = { valid: false, error: String(err?.message || err) };
+            }
+            validating = false;
+            if (!validateBtn.isConnected) return;
+            validateBtn.disabled = false;
+            validateBtn.textContent = "✓ Validate ABC and parse";
+            if (res && res.valid === false) {
+                setLocalStatus("error", "✕ " + (res.error || "ABC is not valid."));
+            }
+        };
+
+        actions.append(pasteBtn, copyBtn, validateBtn, statusEl);
+        block.appendChild(actions);
+        pPanel.appendChild(block);
+    }
+    return pPanel;
+}
+
+export function renderCacheDrawer({
+    cacheMode = "ram_only",
+    cacheCount = 0,
+    radioName = "ss2-cache-mode",
+    onSetCacheMode = null,
+    onClearCache = null,
+}) {
+    const pPanel = document.createElement("div");
+    pPanel.className = "ss2-panel ss2-panel-cache";
+    const hdr = document.createElement("div");
+    hdr.className = "ss2-panel-header ss2-panel-hdr-cache";
+    hdr.style.cursor = "default";
+    hdr.textContent = "Cache for audio_abc_main";
+    pPanel.appendChild(hdr);
+
+    const optionsWrap = document.createElement("div");
+    optionsWrap.className = "ss2-cache-options";
+    const options = [
+        ["ram_and_disk", "Cache to RAM and Disk"],
+        ["ram_only", "Cache to RAM only"],
+        ["disk_only", "Cache to Disk only"],
+    ];
+    for (const [val, labelText] of options) {
+        const optLabel = document.createElement("label");
+        optLabel.className = "ss2-cache-opt";
+        const radio = document.createElement("input");
+        radio.type = "radio";
+        radio.name = radioName;
+        radio.value = val;
+        radio.checked = cacheMode === val;
+        radio.onchange = () => { if (radio.checked) onSetCacheMode?.(val); };
+        const span = document.createElement("span");
+        span.textContent = labelText;
+        optLabel.append(radio, span);
+        optionsWrap.appendChild(optLabel);
+    }
+    pPanel.appendChild(optionsWrap);
+
+    const hint = document.createElement("div");
+    hint.className = "ss2-cache-hint";
+    hint.textContent = "RAM cache lasts until ComfyUI restarts; Disk cache is saved to sheetsage2_abc_cache.json. Default: Cache to RAM only (no SSD writes).";
+    pPanel.appendChild(hint);
+
+    const footer = document.createElement("div");
+    footer.className = "ss2-cache-footer";
+    const countEl = document.createElement("span");
+    countEl.className = "ss2-cache-count";
+    countEl.textContent = `Cached entries: ${cacheCount}`;
+    const clearBtn = document.createElement("button");
+    clearBtn.className = "ss2-btn tiny";
+    clearBtn.textContent = "🗑 Clear Cache";
+    clearBtn.title = "Clear ALL cached SheetSage2 audio→ABC transcriptions from RAM and Disk";
+    clearBtn.disabled = cacheCount === 0;
+    clearBtn.onclick = () => onClearCache?.();
+    footer.append(countEl, clearBtn);
+    pPanel.appendChild(footer);
+
+    return pPanel;
+}
+
+export function renderDawAbcDrawer({
+    outputAbc,
+    unitLength = "auto",
+    onChangeUnitLength = null,
+}) {
+    const abcPanel = document.createElement("div");
+    abcPanel.className = "ss2-panel ss2-panel-output ss2-panel-dawabc";
+    const abcHdr = document.createElement("div");
+    abcHdr.className = "ss2-panel-header ss2-panel-hdr-output";
+    abcHdr.style.cursor = "default";
+
+    const hdrLeft = document.createElement("div");
+    hdrLeft.className = "ss2-hdr-left";
+    const titleSpan = document.createElement("span");
+    titleSpan.textContent = "ABC after current changes in DAW and other settings";
+    hdrLeft.appendChild(titleSpan);
+    abcHdr.appendChild(hdrLeft);
+
+    const hdrRight = document.createElement("div");
+    hdrRight.className = "ss2-hdr-right";
+
+    const copyBtn = document.createElement("button");
+    copyBtn.className = "ss2-btn tiny";
+    copyBtn.textContent = "📋 Copy ABC";
+    copyBtn.title = "Copy the ABC after current changes in DAW and other settings to clipboard";
+    copyBtn.onclick = (e) => {
+        e.stopPropagation();
+        if (outputAbc) navigator.clipboard?.writeText(outputAbc);
+        copyBtn.textContent = "✓ Copied";
+        setTimeout(() => {
+            if (copyBtn.isConnected) copyBtn.textContent = "📋 Copy ABC";
+        }, 1000);
+    };
+    hdrRight.appendChild(copyBtn);
+    abcHdr.appendChild(hdrRight);
+    abcPanel.appendChild(abcHdr);
+
+    const unitRow = document.createElement("div");
+    unitRow.className = "ss2-length-row ss2-output-unit-row";
+    const unitTitle = "ABC notation grid only — controls how the final ABC text is written and rounded (L: header and numeric durations). Does not affect remixing or musical timing. Auto is recommended.";
+    unitRow.title = unitTitle;
+    const unitLbl = document.createElement("span");
+    unitLbl.style.cssText = "color:#5eead4;font-weight:600;white-space:nowrap;";
+    unitLbl.textContent = "📐 Output L: Unit Length:";
+    unitLbl.title = unitTitle;
+    const unitSel = document.createElement("select");
+    unitSel.className = "ss2-select";
+    unitSel.style.cssText = "width:auto;font-size:10px;";
+    unitSel.title = unitTitle;
+    let matchedUnit = null;
+    for (const [v, lbl] of [
+        ["auto", "Auto (Finest Needed)"],
+        ["keep", "Keep Main"],
+        ["16", "1/16 (16th)"],
+        ["32", "1/32 (32nd)"],
+        ["64", "1/64 (64th)"],
+    ]) {
+        const o = document.createElement("option");
+        o.value = v;
+        o.textContent = lbl;
+        if (matchedUnit === null && String(v) === String(unitLength)) {
+            o.selected = true;
+            matchedUnit = v;
+        }
+        unitSel.appendChild(o);
+    }
+    if (matchedUnit !== null) unitSel.value = matchedUnit;
+    unitSel.onchange = () => onChangeUnitLength?.(unitSel.value);
+    unitRow.append(unitLbl, unitSel);
+    abcPanel.appendChild(unitRow);
+
+    const outTa = document.createElement("textarea");
+    outTa.className = "ss2-textarea";
+    outTa.readOnly = true;
+    outTa.value = outputAbc || "% Resulting ABC notation will appear here after running or previewing.";
+    abcPanel.appendChild(outTa);
+
+    return abcPanel;
+}
+
+export function renderInstLyricsDrawer({ instLyrics }) {
+    const lyrPanel = document.createElement("div");
+    lyrPanel.className = "ss2-panel ss2-panel-lyrics ss2-panel-lyrics-drawer";
+    const lyrHdr = document.createElement("div");
+    lyrHdr.className = "ss2-panel-header ss2-panel-hdr-lyrics";
+    lyrHdr.style.cursor = "default";
+
+    const hdrLeft = document.createElement("div");
+    hdrLeft.className = "ss2-hdr-left";
+    const titleSpan = document.createElement("span");
+    titleSpan.textContent = "Instrumental Lyrics";
+    titleSpan.title = "Synced inst_lyrics tags to wire to YuE2 lyrics input when using Instrumental Lock";
+    hdrLeft.appendChild(titleSpan);
+    lyrHdr.appendChild(hdrLeft);
+
+    const hdrRight = document.createElement("div");
+    hdrRight.className = "ss2-hdr-right";
+
+    const copyBtn = document.createElement("button");
+    copyBtn.className = "ss2-btn tiny";
+    copyBtn.textContent = "📋 Copy Lyrics";
+    copyBtn.title = "Copy synced inst_lyrics tags to clipboard";
+    copyBtn.disabled = !instLyrics;
+    copyBtn.onclick = (e) => {
+        e.stopPropagation();
+        if (instLyrics) navigator.clipboard?.writeText(instLyrics);
+        copyBtn.textContent = "✓ Copied";
+        setTimeout(() => {
+            if (copyBtn.isConnected) copyBtn.textContent = "📋 Copy Lyrics";
+        }, 1000);
+    };
+    hdrRight.appendChild(copyBtn);
+    lyrHdr.appendChild(hdrRight);
+    lyrPanel.appendChild(lyrHdr);
+
+    const lyrTa = document.createElement("textarea");
+    lyrTa.className = "ss2-textarea";
+    lyrTa.style.color = "#86efac";
+    lyrTa.style.minHeight = "56px";
+    lyrTa.readOnly = true;
+    lyrTa.value = instLyrics || "% Synced section / [instrumental] tags will appear here after running or previewing.";
+    lyrPanel.appendChild(lyrTa);
+
+    return lyrPanel;
+}
