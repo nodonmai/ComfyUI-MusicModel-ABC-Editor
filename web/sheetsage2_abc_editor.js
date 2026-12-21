@@ -66,6 +66,7 @@ function defaultState() {
         sources_sig: "",
         audio_hashes: {},
         timeline: [],
+        timeline_cleared: false,
         manual_abc_inputs: {},
     };
 }
@@ -332,6 +333,7 @@ app.registerExtension({
                 timeline: JSON.parse(JSON.stringify(state.timeline)),
                 header: JSON.parse(JSON.stringify(state.header)),
                 sources_sig: state.sources_sig || "",
+                timeline_cleared: Boolean(state.timeline_cleared),
                 audio_hashes: JSON.parse(JSON.stringify(state.audio_hashes || {})),
                 manual_abc_inputs: JSON.parse(JSON.stringify(state.manual_abc_inputs || {})),
                 cachedAbcInputs: JSON.parse(JSON.stringify(cachedAbcInputs || {})),
@@ -347,6 +349,7 @@ app.registerExtension({
                 state.timeline = snap.timeline;
                 state.header = snap.header;
                 state.sources_sig = snap.sources_sig;
+                state.timeline_cleared = Boolean(snap.timeline_cleared);
                 state.audio_hashes = snap.audio_hashes || {};
                 cachedAudioHashes = state.audio_hashes;
                 state.manual_abc_inputs = snap.manual_abc_inputs || {};
@@ -450,17 +453,30 @@ app.registerExtension({
                 const newSig = payload.sources_sig || "";
                 const shouldAutoReset = Boolean(state.header?.auto_reset_on_new_input ?? true);
                 const sigChanged = Boolean(newSig && state.sources_sig && newSig !== state.sources_sig);
-                if (Array.isArray(payload.timeline) && (state.timeline.length === 0 || (shouldAutoReset && sigChanged))) {
-                    state.timeline = payload.timeline;
+                if (Array.isArray(payload.timeline)) {
+                    const currentHasBlank = Array.isArray(state.timeline) && state.timeline.some((c) => c?.is_blank);
+                    const payloadHasBlank = payload.timeline.some((c) => c?.is_blank);
+                    const shouldFillInitial = state.timeline.length === 0 && !state.timeline_cleared;
+                    // Only an actual node execution may re-populate/reorder BLANK clips ahead of
+                    // audio-derived clips; live previews must not undo manual DAW drag/reorder edits.
+                    const execBlankPopulate = Boolean(payload.execution_sync) && (currentHasBlank || payloadHasBlank);
+                    if (shouldFillInitial || (shouldAutoReset && sigChanged) || execBlankPopulate) {
+                        state.timeline = payload.timeline;
+                        if (payload.timeline.length > 0) state.timeline_cleared = false;
+                    }
                 }
                 if (newSig) state.sources_sig = newSig;
                 syncWidget();
                 render();
             };
 
+            const timelineHasCustomBars = () => Array.isArray(state.timeline)
+                && state.timeline.some((c) => Array.isArray(c?.custom_bars) && c.custom_bars.length > 0);
+
             const runLivePreview = async () => {
                 syncWidget();
-                if (!Object.values(cachedAbcInputs || {}).some((v) => v && v.trim())) { render(); return; }
+                const hasAbcInputs = Object.values(cachedAbcInputs || {}).some((v) => v && v.trim());
+                if (!hasAbcInputs && !timelineHasCustomBars()) { render(); return; }
                 try {
                     const resp = await api.fetchApi("/sheetsage2_abc_editor/preview", {
                         method: "POST",
@@ -491,6 +507,7 @@ app.registerExtension({
                     cachedAudioHashes = {};
                     state.audio_hashes = {};
                     state.timeline = [];
+                    state.timeline_cleared = false;
                     state.sources_sig = "";
                 } else {
                     cachedAbcInputs = { ...cachedAbcInputs, [key]: txt };
@@ -562,6 +579,7 @@ app.registerExtension({
                     if (cachedAbcInputs.main) state.manual_abc_inputs = { main: cachedAbcInputs.main };
                 }
                 state.timeline = [];
+                state.timeline_cleared = false;
                 state.sources_sig = "";
                 openSplitClipId = null;
                 runLivePreview();
@@ -598,11 +616,109 @@ app.registerExtension({
                 }
             };
 
+            const getClipLiveId = (clip, idx) => clip?.id || `__idx_${idx}`;
+
+            const getDawClipSummaries = () => state.timeline.map((c, i) => {
+                const barCount = (Array.isArray(c?.custom_bars) && c.custom_bars.length)
+                    ? c.custom_bars.length
+                    : (c?.segments || []).reduce((acc, seg) => acc + Math.max(0, Number(seg.end_bar || 0) - Number(seg.start_bar || 0)), 0);
+                return {
+                    id: getClipLiveId(c, i),
+                    label: String(c?.label || "section"),
+                    isBlank: Boolean(c?.is_blank),
+                    barCount,
+                };
+            });
+
+            const fetchDawClipBarsById = async (clipId) => {
+                const idx = state.timeline.findIndex((c, i) => getClipLiveId(c, i) === clipId);
+                if (idx < 0) throw new Error("Clip not found in DAW Timeline.");
+                const resp = await api.fetchApi("/sheetsage2_abc_editor/get_clip_bars", {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({ ...buildRequestBody(), clip_idx: idx }),
+                });
+                if (!resp.ok) throw new Error("Could not load bars for that clip.");
+                const data = await resp.json();
+                const live = state.timeline[idx];
+                return {
+                    bars: Array.isArray(data?.bars) ? data.bars : [],
+                    label: String(live?.label || "section"),
+                    isBlank: Boolean(live?.is_blank),
+                    bpm: data?.bpm || 120,
+                    key: data?.key || "C",
+                };
+            };
+
+            const insertBlankClipWithBars = async (newBars) => {
+                pushUndo();
+                const newId = `clip_blank_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+                const newClip = {
+                    id: newId,
+                    label: "blank",
+                    is_blank: true,
+                    selected: false,
+                    sel_order: 0,
+                    remix_pct: 0,
+                    mirror: false,
+                    transpose: 0,
+                    chord_preset: "none",
+                    custom_chords: "",
+                    custom_bars: JSON.parse(JSON.stringify(newBars || [])),
+                };
+                const firstNonBlank = state.timeline.findIndex((c) => !c?.is_blank);
+                if (firstNonBlank === -1) state.timeline.push(newClip);
+                else state.timeline.splice(firstNonBlank, 0, newClip);
+                state.timeline_cleared = false;
+                await runLivePreview();
+                return { id: newId, label: "blank", isBlank: true };
+            };
+
+            const saveDawClipBarsById = async (clipId, newBars) => {
+                const idx = state.timeline.findIndex((c, i) => getClipLiveId(c, i) === clipId);
+                if (idx < 0) throw new Error("Target clip not found in DAW Timeline.");
+                pushUndo();
+                const live = state.timeline[idx];
+                live.custom_bars = JSON.parse(JSON.stringify(newBars || []));
+                live.remix_pct = 0;
+                live.mirror = false;
+                live.transpose = 0;
+                live.chord_preset = "none";
+                live.custom_chords = "";
+                state.timeline_cleared = false;
+                await runLivePreview();
+                return true;
+            };
+
+            const createDawClipAfterSource = async (sourceClipId, newBars) => {
+                const srcIdx = state.timeline.findIndex((c, i) => getClipLiveId(c, i) === sourceClipId);
+                if (srcIdx < 0) throw new Error("Source clip not found in DAW Timeline.");
+                pushUndo();
+                const source = state.timeline[srcIdx];
+                const newClip = {
+                    id: `clip_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+                    label: source?.label || "section",
+                    selected: false,
+                    sel_order: 0,
+                    remix_pct: 0,
+                    mirror: false,
+                    transpose: 0,
+                    chord_preset: "none",
+                    custom_chords: "",
+                    custom_bars: JSON.parse(JSON.stringify(newBars || [])),
+                };
+                state.timeline.splice(srcIdx + 1, 0, newClip);
+                state.timeline_cleared = false;
+                await runLivePreview();
+                return { id: newClip.id, label: newClip.label };
+            };
+
             const openClipPianoRoll = async (clip, idx) => {
                 if (!Object.values(cachedAbcInputs || {}).some((v) => v && v.trim()) && !clip.custom_bars?.length) {
                     alert("Please queue once (or import MIDI / use Display ABC from inputs) so notes for this clip are available.");
                     return;
                 }
+                const currentClipId = getClipLiveId(clip, idx);
                 try {
                     const resp = await api.fetchApi("/sheetsage2_abc_editor/get_clip_bars", {
                         method: "POST",
@@ -611,21 +727,37 @@ app.registerExtension({
                     });
                     if (!resp.ok) return;
                     const data = await resp.json();
+                    const findLiveClip = () => state.timeline.find((c, i) => getClipLiveId(c, i) === currentClipId) || clip;
                     openPianoRollModal({
                         clipLabel: clip.label || "section",
                         bars: data.bars || [],
                         bpm: data.bpm || 120,
                         key: data.key || "C",
-                        hasCustomEdits: Boolean(clip.custom_bars?.length),
+                        hasCustomEdits: Boolean(clip.custom_bars?.length) && !clip.is_blank && Array.isArray(clip.segments) && clip.segments.length > 0,
                         userPresets,
+                        currentClipId,
+                        getDawClips: getDawClipSummaries,
+                        fetchClipBarsById: fetchDawClipBarsById,
+                        createBlankDawClip: insertBlankClipWithBars,
+                        saveDawClipBarsById,
+                        onCreateClip: (newBars) => createDawClipAfterSource(currentClipId, newBars),
                         onUserPresetsChanged: (updated) => { userPresets = updated || {}; render(); },
                         onSave: (editedBars) => {
                             pushUndo();
-                            clip.custom_bars = editedBars;
-                            clip.remix_pct = 0; clip.mirror = false; clip.transpose = 0; clip.chord_preset = "none";
+                            const live = findLiveClip();
+                            live.custom_bars = editedBars;
+                            live.remix_pct = 0; live.mirror = false; live.transpose = 0; live.chord_preset = "none";
+                            syncWidget();
                             runLivePreview();
                         },
-                        onRevert: () => { pushUndo(); delete clip.custom_bars; clip.remix_pct = -1; runLivePreview(); },
+                        onRevert: () => {
+                            pushUndo();
+                            const live = findLiveClip();
+                            delete live.custom_bars;
+                            live.remix_pct = -1;
+                            syncWidget();
+                            runLivePreview();
+                        },
                     });
                 } catch (err) {
                     console.warn("Open Piano Roll failed:", err);
@@ -652,6 +784,7 @@ app.registerExtension({
                             selected: false, sel_order: 0, remix_pct: 0, mirror: false, transpose: 0,
                             chord_preset: "none", custom_chords: "", custom_bars: data.bars,
                         });
+                        state.timeline_cleared = false;
                         runLivePreview();
                     }
                 } catch (err) {
@@ -659,8 +792,65 @@ app.registerExtension({
                 }
             };
 
+            const addBlankClip = () => {
+                pushUndo();
+                const hdr = state.header || {};
+                let meterNum = 4;
+                let meterDen = 4;
+                const meterStr = String(hdr.meter || "keep");
+                if (meterStr !== "keep" && meterStr.includes("/")) {
+                    const [mn, md] = meterStr.split("/").map((x) => parseInt(x, 10));
+                    if (Number.isFinite(mn) && mn > 0 && Number.isFinite(md) && md > 0) {
+                        meterNum = mn;
+                        meterDen = md;
+                    }
+                }
+                const key = (hdr.key && hdr.key !== "keep") ? String(hdr.key) : "C";
+                let bpm = 120;
+                const hb = Number(hdr.bpm);
+                if (hdr.bpm_mode === "override" && Number.isFinite(hb)) {
+                    bpm = Math.round(Math.max(20, Math.min(320, hb)));
+                } else if (hdr.bpm_mode === "multiply" && Number.isFinite(hb)) {
+                    const mult = Number(hdr.bpm_mult) || 1;
+                    bpm = Math.round(Math.max(20, Math.min(320, hb * mult)));
+                } else {
+                    const mainBpm = Number(cachedPayload?.sources?.main?.bpm);
+                    if (Number.isFinite(mainBpm) && mainBpm >= 20) bpm = Math.round(mainBpm);
+                    else if (Number.isFinite(hb) && hb >= 20) bpm = Math.round(hb);
+                }
+                const BLANK_BARS = 8;
+                const blankBars = Array.from({ length: BLANK_BARS }, () => ({
+                    meter_num: meterNum,
+                    meter_den: meterDen,
+                    key,
+                    bpm,
+                    chords: [],
+                    vocal_notes: [],
+                    ins_notes: [],
+                }));
+                const blankClip = {
+                    id: `clip_blank_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+                    label: "blank",
+                    is_blank: true,
+                    selected: false,
+                    sel_order: 0,
+                    remix_pct: 0,
+                    mirror: false,
+                    transpose: 0,
+                    chord_preset: "none",
+                    custom_chords: "",
+                    custom_bars: blankBars,
+                };
+                const firstNonBlank = state.timeline.findIndex((c) => !c?.is_blank);
+                if (firstNonBlank === -1) state.timeline.push(blankClip);
+                else state.timeline.splice(firstNonBlank, 0, blankClip);
+                state.timeline_cleared = false;
+                runLivePreview();
+            };
+
             const exportMidi = async () => {
-                if (!Object.values(cachedAbcInputs || {}).some((v) => v && v.trim())) return;
+                const hasAbc = Object.values(cachedAbcInputs || {}).some((v) => v && v.trim());
+                if (!hasAbc && !timelineHasCustomBars()) return;
                 try {
                     const resp = await api.fetchApi("/sheetsage2_abc_editor/export_midi", {
                         method: "POST",
@@ -819,7 +1009,7 @@ app.registerExtension({
                                     if (!(cachedAbcInputs[`append_${k}`] || "").trim()) { targetSlot = `append_${k}`; break; }
                                 }
                             } else {
-                                state.timeline = []; state.sources_sig = ""; cachedAudioHashes = {}; state.audio_hashes = {};
+                                state.timeline = []; state.timeline_cleared = false; state.sources_sig = ""; cachedAudioHashes = {}; state.audio_hashes = {};
                             }
                         }
                         cachedAbcInputs = { ...cachedAbcInputs, [targetSlot]: data.abc_text };
@@ -998,7 +1188,7 @@ app.registerExtension({
                     setCacheMode,
                     pushUndo, performUndo, performRedo, runLivePreview, syncWidget,
                     resetToOriginalMain,
-                    resetTimelineOnly: () => { pushUndo(); state.timeline = []; state.sources_sig = ""; runLivePreview(); },
+                    resetTimelineOnly: () => { pushUndo(); state.timeline = []; state.timeline_cleared = false; state.sources_sig = ""; runLivePreview(); },
                     togglePasteDrawer: () => {
                         showPasteDrawer = !showPasteDrawer;
                         if (showPasteDrawer) {
@@ -1017,7 +1207,7 @@ app.registerExtension({
                     setUserPresets: (u) => { userPresets = u; render(); },
                     setOpenSplitClipId: (v) => { openSplitClipId = v; render(); },
                     setLastFocusTarget: (v) => { lastFocusTarget = v; },
-                    mergeClipsByIndices, openClipPianoRoll, addGeneratedEndingClip,
+                    mergeClipsByIndices, openClipPianoRoll, addGeneratedEndingClip, addBlankClip,
                     togglePlay: async (playBtn) => {
                         if (synth.isPlaying) { synth.stop(() => { activePlayIdx = -1; render(); }); return; }
                         if (document.activeElement && root.contains(document.activeElement)) document.activeElement.blur();
@@ -1064,7 +1254,12 @@ app.registerExtension({
                         idxs.forEach((origPos, k) => { state.timeline[origPos] = reversed[k]; });
                         runLivePreview();
                     },
-                    deleteSelectedClips: () => { pushUndo(); state.timeline = state.timeline.filter((c) => !c.selected); runLivePreview(); },
+                    deleteSelectedClips: () => {
+                        pushUndo();
+                        state.timeline = state.timeline.filter((c) => !c.selected);
+                        if (state.timeline.length === 0) state.timeline_cleared = true;
+                        runLivePreview();
+                    },
                     splitClipAtBar: (clip, idx, splitAt) => {
                         pushUndo();
                         const leftClip = JSON.parse(JSON.stringify(clip));

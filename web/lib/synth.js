@@ -238,7 +238,9 @@ export class MiniABCSynth {
 
     play(playback, onSectionChange, onDone) {
         this.stop();
-        if (!playback || (!playback.notes?.length && !playback.chords?.length)) {
+        const hasPlayableEvents = Boolean(playback && (playback.notes?.length || playback.chords?.length));
+        const hasTimelineDuration = Boolean(playback && Number(playback.duration_sec) > 0);
+        if (!playback || (!hasPlayableEvents && !hasTimelineDuration)) {
             if (onDone) onDone();
             return;
         }

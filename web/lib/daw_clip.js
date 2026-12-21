@@ -103,7 +103,9 @@ export function renderDawClipCard({
     const totalBars = bars.length || (clip.custom_bars?.length) || (clip.segments || []).reduce((a, s) => a + Math.max(0, s.end_bar - s.start_bar), 0);
     const metaRow = document.createElement("div");
     metaRow.className = "ss2-clip-meta";
-    const srcLabel = clip.custom_bars?.length ? "✎ EDITED" : (srcTags.map((s) => (s === "main" ? "MAIN" : s.replace("append_", "APP"))).join("+") || "SRC");
+    const srcLabel = clip.is_blank
+        ? "BLANK"
+        : (clip.custom_bars?.length ? "✎ EDITED" : (srcTags.map((s) => (s === "main" ? "MAIN" : s.replace("append_", "APP"))).join("+") || "SRC"));
     metaRow.innerHTML = `<span>${srcLabel} · ${totalBars} bars</span><span>${clip.mirror ? "⇄ Mirrored" : ""}</span>`;
     card.appendChild(metaRow);
 

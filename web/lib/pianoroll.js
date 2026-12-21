@@ -5,6 +5,10 @@ import { buildPresetOptions } from "./synth.js";
 const NOTE_NAMES = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"];
 const BLACK_PCS = new Set([1, 3, 6, 8, 10]);
 
+// Shared across every Piano Roll modal in this page/DAW so notes can be
+// copied/cut from one clip (or card) and pasted into another clip's piano roll.
+let sharedClipboardNotes = null;
+
 const CHORD_QUAL_IVS = {
     "": [0, 4, 7],
     m: [0, 3, 7],
@@ -78,8 +82,8 @@ function injectPianoRollStyles() {
             -webkit-user-select: none;
         }
         .ss2-pr-modal {
-            width: min(1240px, 96vw);
-            height: min(830px, 92vh);
+            width: min(1480px, 97vw);
+            height: min(880px, 94vh);
             background: #141720;
             border: 1px solid #334155;
             border-radius: 10px;
@@ -98,11 +102,154 @@ function injectPianoRollStyles() {
             display: flex;
             flex-wrap: wrap;
             align-items: center;
-            gap: 6px;
+            gap: 7px;
             padding: 8px 12px;
             background: #1b202c;
             border-bottom: 1px solid #2d3446;
             font-size: 12px;
+        }
+        .ss2-pr-title {
+            white-space: nowrap;
+            overflow: hidden;
+            text-overflow: ellipsis;
+            max-width: 100%;
+        }
+        .ss2-pr-transport {
+            display: flex;
+            flex-wrap: wrap;
+            align-items: center;
+            gap: 7px;
+            flex: 1 1 640px;
+            min-width: 0;
+        }
+        .ss2-pr-seek-wrap {
+            flex: 1 1 220px;
+            min-width: 140px;
+            display: flex;
+            align-items: center;
+        }
+        .ss2-pr-seek {
+            -webkit-appearance: none;
+            appearance: none;
+            width: 100%;
+            height: 8px;
+            margin: 0;
+            border-radius: 999px;
+            background: linear-gradient(to right, #38bdf8 0%, #38bdf8 var(--pct, 0%), #2a3346 var(--pct, 0%), #2a3346 100%);
+            outline: none;
+            cursor: pointer;
+        }
+        .ss2-pr-seek::-webkit-slider-thumb {
+            -webkit-appearance: none;
+            appearance: none;
+            width: 14px;
+            height: 14px;
+            border-radius: 50%;
+            background: #38bdf8;
+            border: 2px solid #1b202c;
+            box-shadow: 0 0 0 1px #38bdf8;
+            cursor: pointer;
+        }
+        .ss2-pr-seek::-moz-range-thumb {
+            width: 12px;
+            height: 12px;
+            border-radius: 50%;
+            background: #38bdf8;
+            border: 2px solid #1b202c;
+            box-shadow: 0 0 0 1px #38bdf8;
+            cursor: pointer;
+        }
+        .ss2-pr-seek::-moz-range-track {
+            background: transparent;
+            border: none;
+        }
+        .ss2-pr-time {
+            font-size: 11px;
+            color: #cbd5e1;
+            font-variant-numeric: tabular-nums;
+            min-width: 40px;
+            text-align: center;
+            white-space: nowrap;
+        }
+        .ss2-pr-barind {
+            font-size: 11px;
+            font-weight: 700;
+            color: #38bdf8;
+            white-space: nowrap;
+        }
+        .ss2-pr-controls {
+            display: flex;
+            flex-direction: column;
+            gap: 6px;
+            padding: 7px 12px;
+            background: #171b26;
+            border-bottom: 1px solid #282f40;
+        }
+        .ss2-pr-row {
+            display: flex;
+            flex-wrap: wrap;
+            align-items: center;
+            gap: 8px;
+        }
+        .ss2-pr-group {
+            display: flex;
+            flex-wrap: wrap;
+            align-items: center;
+            gap: 5px;
+            padding: 4px 8px;
+            background: #141822;
+            border: 1px solid #2a3142;
+            border-left: 3px solid var(--grp-color, #64748b);
+            border-radius: 6px;
+        }
+        .ss2-pr-group-title {
+            font-size: 11px;
+            font-weight: 700;
+            color: var(--grp-color, #94a3b8);
+            margin-right: 2px;
+            white-space: nowrap;
+        }
+        .ss2-pr-group-edit { --grp-color: #e879f9; }
+        .ss2-pr-group-ops { --grp-color: #f59e0b; }
+        .ss2-pr-group-sel { --grp-color: #a78bfa; }
+        .ss2-pr-group-xclip { --grp-color: #34d399; }
+        .ss2-pr-group-view { --grp-color: #2dd4bf; }
+        .ss2-pr-xclip-lbl {
+            font-size: 11px;
+            color: #94a3b8;
+            white-space: nowrap;
+        }
+        .ss2-pr-xclip-sel {
+            max-width: 230px;
+            min-width: 120px;
+        }
+        .ss2-pr-btn.xclip-toggle {
+            padding: 2px 5px;
+            font-size: 12px;
+            line-height: 1.25;
+            min-width: 26px;
+        }
+        .ss2-pr-btn.xclip-toggle:not(.active) {
+            opacity: 0.42;
+            filter: grayscale(0.45);
+        }
+        .ss2-pr-history {
+            display: flex;
+            align-items: center;
+            gap: 5px;
+            margin-left: auto;
+        }
+        .ss2-pr-zoom-lbl {
+            font-size: 10px;
+            color: #94a3b8;
+            white-space: nowrap;
+        }
+        .ss2-pr-zoom {
+            width: 62px;
+            height: 14px;
+            accent-color: #38bdf8;
+            cursor: pointer;
+            margin: 0;
         }
         .ss2-pr-harmony {
             display: flex;
@@ -131,6 +278,18 @@ function injectPianoRollStyles() {
         .ss2-pr-btn.accent:hover { background: #6d28d9; }
         .ss2-pr-btn.danger { background: #991b1b; border-color: #dc2626; color: #fff; }
         .ss2-pr-btn.active { background: #0284c7; border-color: #38bdf8; color: #fff; }
+        .ss2-pr-btn.edit-vocal { background: #2a1420; border-color: #be185d; color: #f9a8d4; font-weight: 600; }
+        .ss2-pr-btn.edit-vocal:hover { background: #3b1a2d; }
+        .ss2-pr-btn.edit-vocal.active { background: #db2777; border-color: #f472b6; color: #fff; }
+        .ss2-pr-btn.edit-ins { background: #0d2233; border-color: #0284c7; color: #7dd3fc; font-weight: 600; }
+        .ss2-pr-btn.edit-ins:hover { background: #113049; }
+        .ss2-pr-btn.edit-ins.active { background: #0284c7; border-color: #38bdf8; color: #fff; }
+        .ss2-pr-btn.voice-vocal { background: #2a1420; border-color: #be185d; color: #f9a8d4; }
+        .ss2-pr-btn.voice-vocal:hover { background: #3b1a2d; }
+        .ss2-pr-btn.voice-vocal.active { background: #db2777; border-color: #f472b6; color: #fff; }
+        .ss2-pr-btn.voice-ins { background: #0d2233; border-color: #0284c7; color: #7dd3fc; }
+        .ss2-pr-btn.voice-ins:hover { background: #113049; }
+        .ss2-pr-btn.voice-ins.active { background: #0284c7; border-color: #38bdf8; color: #fff; }
         .ss2-pr-sel, .ss2-pr-inp {
             background: #0f1218;
             color: #f1f5f9;
@@ -176,6 +335,26 @@ function injectPianoRollStyles() {
             justify-content: space-between;
             font-size: 10px;
         }
+        .ss2-pr-bar-top {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 4px;
+            min-width: 0;
+        }
+        .ss2-pr-endhere-btn {
+            background: #272d3d;
+            color: #fca5a5;
+            border: 1px solid #7f1d1d;
+            border-radius: 3px;
+            padding: 0 4px;
+            font-size: 9px;
+            line-height: 15px;
+            cursor: pointer;
+            white-space: nowrap;
+            flex-shrink: 0;
+        }
+        .ss2-pr-endhere-btn:hover { background: #7f1d1d; border-color: #ef4444; color: #fff; }
         .ss2-pr-chord-pill {
             display: inline-block;
             background: #272d3d;
@@ -200,8 +379,10 @@ function injectPianoRollStyles() {
         .ss2-pr-canvas-scroll { flex: 1; overflow: auto; position: relative; background: #0e1117; }
         .ss2-pr-footer {
             display: flex;
+            flex-wrap: wrap;
             align-items: center;
             justify-content: space-between;
+            gap: 8px;
             padding: 8px 12px;
             background: #1b202c;
             border-top: 1px solid #2d3446;
@@ -218,6 +399,12 @@ export function openPianoRollModal({
     key: initialKey,
     hasCustomEdits,
     userPresets: initialUserPresets,
+    currentClipId = null,
+    getDawClips = null,
+    fetchClipBarsById = null,
+    createBlankDawClip = null,
+    saveDawClipBarsById = null,
+    onCreateClip = null,
     onUserPresetsChanged,
     onSave,
     onRevert,
@@ -226,16 +413,21 @@ export function openPianoRollModal({
 
     const MIN_MIDI = 36;
     const MAX_MIDI = 88;
-    const ROW_H = 14;
+    const KEY_W = 62;
     const NUM_ROWS = MAX_MIDI - MIN_MIDI + 1;
+    let rowH = 14;
 
     let bars = JSON.parse(JSON.stringify(initialBars || []));
     let userPresets = { ...(initialUserPresets || {}) };
     const undoStack = [];
+    let redoStack = [];
     const pushUndo = () => {
         undoStack.push(JSON.stringify(bars));
         if (undoStack.length > 30) undoStack.shift();
+        redoStack = [];
+        updateHistoryButtons();
     };
+    let updateHistoryButtons = () => {};
 
     let bpm = initialBpm || 120;
     let activeKey = initialKey || (bars[0]?.key) || "C";
@@ -244,6 +436,12 @@ export function openPianoRollModal({
     let pxPerQ = 72;
     let toolMode = "draw";
     let hoveredBarIdx = 0;
+    let sliceHoverX = null;
+    let isDraft = false;
+    let baselineBarsJson = "";
+    let revertBtnEl = null;
+    let updateHarmonyButtons = () => {};
+    let updateDraftUI = () => {};
 
     const selectedNotes = new Set();
 
@@ -293,10 +491,19 @@ export function openPianoRollModal({
     };
 
     let isPlaying = false;
+    let isPaused = false;
     let playRaf = null;
     let playNodes = [];
     let playStartCtxT = 0;
-    let playheadQ = -1;
+    let playFromQ = 0;
+    let playheadQ = 0;
+    let isScrubbingSeek = false;
+    let playBtn = null;
+    let stopBtn = null;
+    let seekInp = null;
+    let curTimeLbl = null;
+    let totalTimeLbl = null;
+    let barIndEl = null;
     const mutes = { vocal: false, ins: false, chords: false };
 
     const barLenQ = (b) => ((b.meter_num || 4) * 4) / (b.meter_den || 4);
@@ -316,8 +523,65 @@ export function openPianoRollModal({
         return editVoice === "vocal" ? b.vocal_notes : b.ins_notes;
     };
 
-    const stopPlayback = () => {
-        isPlaying = false;
+    const fmtTransportTime = (sec) => {
+        const tenthsTotal = Math.max(0, Math.round((Number(sec) || 0) * 10));
+        const m = Math.floor(tenthsTotal / 600);
+        const s = Math.floor((tenthsTotal % 600) / 10);
+        const tenth = tenthsTotal % 10;
+        return `${m}:${String(s).padStart(2, "0")}.${tenth}`;
+    };
+
+    const getBarNumberAtQ = (q) => {
+        if (!bars.length) return 1;
+        const { starts } = computeBarStarts();
+        let idx = 0;
+        for (let i = 0; i < bars.length; i++) {
+            if (q + 1e-6 >= starts[i]) idx = i;
+        }
+        return idx + 1;
+    };
+
+    const updateTransportUI = () => {
+        const { totalQ } = computeBarStarts();
+        const secPerQ = 60 / Math.max(20, bpm);
+        const safeQ = Math.max(0, Math.min(totalQ, playheadQ));
+        if (seekInp) {
+            seekInp.max = String(totalQ > 0 ? totalQ : 0);
+            seekInp.step = String(Math.max(0.001, gridQ / 100));
+            if (!isScrubbingSeek) seekInp.value = String(safeQ);
+            const pct = totalQ > 0 ? (safeQ / totalQ) * 100 : 0;
+            seekInp.style.setProperty("--pct", `${pct}%`);
+            seekInp.disabled = totalQ <= 0;
+        }
+        if (curTimeLbl) curTimeLbl.textContent = fmtTransportTime(safeQ * secPerQ);
+        if (totalTimeLbl) totalTimeLbl.textContent = fmtTransportTime(totalQ * secPerQ);
+        if (barIndEl) barIndEl.textContent = `Bar ${getBarNumberAtQ(safeQ)} / ${Math.max(1, bars.length)}`;
+        if (playBtn) {
+            if (isPlaying) {
+                playBtn.textContent = "⏸ Pause";
+                playBtn.title = "Pause playback (Space)";
+            } else if (isPaused) {
+                playBtn.textContent = "▶ Resume";
+                playBtn.title = "Resume playback from paused position (Space)";
+            } else {
+                playBtn.textContent = "▶ Play";
+                playBtn.title = "Play from current position (Space)";
+            }
+            playBtn.className = "ss2-pr-btn primary";
+        }
+    };
+
+    const getCurrentPlayheadQ = () => {
+        if (isPlaying && audioCtx) {
+            const { totalQ } = computeBarStarts();
+            const secPerQ = 60 / Math.max(20, bpm);
+            const elapsed = Math.max(0, audioCtx.currentTime - playStartCtxT);
+            return Math.min(totalQ, Math.max(0, playFromQ + elapsed / secPerQ));
+        }
+        return playheadQ;
+    };
+
+    const clearPlayNodes = () => {
         if (playRaf) cancelAnimationFrame(playRaf);
         playRaf = null;
         for (const n of playNodes) {
@@ -325,24 +589,56 @@ export function openPianoRollModal({
             try { n.disconnect(); } catch (_) {}
         }
         playNodes = [];
-        playheadQ = -1;
-        drawGrid();
-        playBtn.textContent = "▶ Play Section";
-        playBtn.classList.remove("danger");
     };
 
-    const startPlayback = () => {
-        stopPlayback();
+    const stopPlayback = () => {
+        clearPlayNodes();
+        isPlaying = false;
+        isPaused = false;
+        playheadQ = 0;
+        updateTransportUI();
+        drawGrid();
+    };
+
+    const pausePlayback = () => {
+        if (!isPlaying) return;
+        const { totalQ } = computeBarStarts();
+        const secPerQ = 60 / Math.max(20, bpm);
+        if (audioCtx) {
+            const elapsed = Math.max(0, audioCtx.currentTime - playStartCtxT);
+            playheadQ = Math.min(totalQ, Math.max(0, playFromQ + elapsed / secPerQ));
+        }
+        clearPlayNodes();
+        isPlaying = false;
+        isPaused = true;
+        updateTransportUI();
+        drawGrid();
+    };
+
+    const followPlayheadPx = () => {
+        const px = playheadQ * pxPerQ;
+        if (px > canvasScroll.scrollLeft + canvasScroll.clientWidth - 30 || px < canvasScroll.scrollLeft) {
+            canvasScroll.scrollLeft = Math.max(0, px - canvasScroll.clientWidth * 0.15);
+            rulerScroll.scrollLeft = canvasScroll.scrollLeft;
+        }
+    };
+
+    const scheduleFrom = (fromQ) => {
+        clearPlayNodes();
         if (!ensureAudio()) return;
 
         const { starts, totalQ } = computeBarStarts();
         if (totalQ <= 0) return;
 
+        let startQ = Math.max(0, Math.min(totalQ, Number(fromQ) || 0));
+        if (startQ >= totalQ - 1e-4) startQ = 0;
+
         isPlaying = true;
-        playBtn.textContent = "■ Stop";
-        playBtn.classList.add("danger");
+        isPaused = false;
+        playheadQ = startQ;
+        playFromQ = startQ;
         const secPerQ = 60 / Math.max(20, bpm);
-        playStartCtxT = audioCtx.currentTime + 0.05;
+        playStartCtxT = audioCtx.currentTime + 0.04;
 
         const sched = (startS, durS, midi, type, peak) => {
             const osc = audioCtx.createOscillator();
@@ -367,12 +663,22 @@ export function openPianoRollModal({
             const bLen = barLenQ(b);
             if (!mutes.vocal) {
                 for (const n of (b.vocal_notes || [])) {
-                    sched((bStartQ + n.offset_q) * secPerQ, Math.max(0.04, n.dur_q * secPerQ), n.midi, "triangle", 0.13);
+                    const nStartQ = bStartQ + n.offset_q;
+                    const nEndQ = nStartQ + n.dur_q;
+                    if (nEndQ <= startQ + 1e-4) continue;
+                    const relStartQ = Math.max(0, nStartQ - startQ);
+                    const relEndQ = nEndQ - startQ;
+                    sched(relStartQ * secPerQ, Math.max(0.04, (relEndQ - relStartQ) * secPerQ), n.midi, "triangle", 0.13);
                 }
             }
             if (!mutes.ins) {
                 for (const n of (b.ins_notes || [])) {
-                    sched((bStartQ + n.offset_q) * secPerQ, Math.max(0.04, n.dur_q * secPerQ), n.midi, "sine", 0.10);
+                    const nStartQ = bStartQ + n.offset_q;
+                    const nEndQ = nStartQ + n.dur_q;
+                    if (nEndQ <= startQ + 1e-4) continue;
+                    const relStartQ = Math.max(0, nStartQ - startQ);
+                    const relEndQ = nEndQ - startQ;
+                    sched(relStartQ * secPerQ, Math.max(0.04, (relEndQ - relStartQ) * secPerQ), n.midi, "sine", 0.10);
                 }
             }
             if (!mutes.chords && b.chords?.length) {
@@ -380,8 +686,13 @@ export function openPianoRollModal({
                     const parsed = parseChordPcs(ch.symbol);
                     if (!parsed) return;
                     const nextOff = c_i + 1 < b.chords.length ? b.chords[c_i + 1].offset_q : bLen;
-                    const durS = Math.max(0.05, (nextOff - ch.offset_q) * secPerQ);
-                    const startS = (bStartQ + ch.offset_q) * secPerQ;
+                    const chStartQ = bStartQ + ch.offset_q;
+                    const chEndQ = bStartQ + nextOff;
+                    if (chEndQ <= startQ + 1e-4) return;
+                    const relStartQ = Math.max(0, chStartQ - startQ);
+                    const relEndQ = chEndQ - startQ;
+                    const durS = Math.max(0.05, (relEndQ - relStartQ) * secPerQ);
+                    const startS = relStartQ * secPerQ;
                     for (const iv of parsed.ivs) {
                         sched(startS, durS, 48 + ((parsed.root + iv) % 12), "sine", 0.03);
                     }
@@ -389,18 +700,27 @@ export function openPianoRollModal({
             }
         });
 
+        updateTransportUI();
+
         const tick = () => {
-            if (!isPlaying) return;
-            const elapsed = audioCtx.currentTime - playStartCtxT;
-            playheadQ = elapsed / secPerQ;
-            if (playheadQ >= totalQ) {
+            if (!isPlaying || !audioCtx) return;
+            const elapsed = Math.max(0, audioCtx.currentTime - playStartCtxT);
+            playheadQ = Math.min(totalQ, playFromQ + elapsed / secPerQ);
+            if (playheadQ >= totalQ - 1e-4) {
                 stopPlayback();
                 return;
             }
+            updateTransportUI();
+            followPlayheadPx();
             drawGrid();
             playRaf = requestAnimationFrame(tick);
         };
         playRaf = requestAnimationFrame(tick);
+    };
+
+    const togglePlayPause = () => {
+        if (isPlaying) pausePlayback();
+        else scheduleFrom(playheadQ);
     };
 
     const overlay = document.createElement("div");
@@ -410,97 +730,263 @@ export function openPianoRollModal({
 
     const modal = document.createElement("div");
     modal.className = "ss2-pr-modal";
+    modal.setAttribute("role", "dialog");
+    modal.setAttribute("aria-modal", "true");
+    modal.setAttribute("aria-label", "Piano Roll Editor");
     modal.draggable = false;
     modal.addEventListener("dragstart", (e) => e.preventDefault());
     overlay.appendChild(modal);
 
-    // Top Header
+    // Top Header (transport bar)
     const topBar = document.createElement("div");
     topBar.className = "ss2-pr-top";
     const titleEl = document.createElement("strong");
+    titleEl.className = "ss2-pr-title";
     titleEl.textContent = `🎹 Piano Roll — % ${clipLabel} (${bars.length} bars · Key: ${activeKey} · ♩=${bpm})`;
     topBar.appendChild(titleEl);
 
-    const playBtn = document.createElement("button");
+    const transport = document.createElement("div");
+    transport.className = "ss2-pr-transport";
+    topBar.appendChild(transport);
+
+    playBtn = document.createElement("button");
+    playBtn.type = "button";
     playBtn.className = "ss2-pr-btn primary";
-    playBtn.textContent = "▶ Play Section";
-    playBtn.onclick = () => (isPlaying ? stopPlayback() : startPlayback());
-    topBar.appendChild(playBtn);
+    playBtn.textContent = "▶ Play";
+    playBtn.onclick = () => togglePlayPause();
+    transport.appendChild(playBtn);
+
+    stopBtn = document.createElement("button");
+    stopBtn.type = "button";
+    stopBtn.className = "ss2-pr-btn";
+    stopBtn.textContent = "⏹ Stop";
+    stopBtn.title = "Stop playback and return to the start";
+    stopBtn.onclick = () => stopPlayback();
+    transport.appendChild(stopBtn);
+
+    curTimeLbl = document.createElement("span");
+    curTimeLbl.className = "ss2-pr-time";
+    curTimeLbl.title = "Current position";
+    transport.appendChild(curTimeLbl);
+
+    const seekWrap = document.createElement("div");
+    seekWrap.className = "ss2-pr-seek-wrap";
+    seekInp = document.createElement("input");
+    seekInp.type = "range";
+    seekInp.className = "ss2-pr-seek";
+    seekInp.min = "0";
+    seekInp.value = "0";
+    seekInp.step = "0.001";
+    seekInp.title = "Seek / scrub through the section";
+    seekWrap.appendChild(seekInp);
+    transport.appendChild(seekWrap);
+
+    const finishSeekScrub = () => {
+        if (!isScrubbingSeek) return;
+        isScrubbingSeek = false;
+        if (isPlaying) scheduleFrom(playheadQ);
+        else updateTransportUI();
+    };
+    seekInp.addEventListener("pointerdown", () => {
+        isScrubbingSeek = true;
+        if (isPlaying) clearPlayNodes();
+    });
+    seekInp.addEventListener("input", () => {
+        const { totalQ } = computeBarStarts();
+        playheadQ = Math.max(0, Math.min(totalQ, Number(seekInp.value) || 0));
+        updateTransportUI();
+        drawGrid();
+    });
+    seekInp.addEventListener("change", () => {
+        const { totalQ } = computeBarStarts();
+        playheadQ = Math.max(0, Math.min(totalQ, Number(seekInp.value) || 0));
+        if (isPlaying && !isScrubbingSeek) scheduleFrom(playheadQ);
+        else { updateTransportUI(); drawGrid(); }
+    });
+    seekInp.addEventListener("pointerup", finishSeekScrub);
+    const onWindowPointerUp = () => finishSeekScrub();
+    window.addEventListener("pointerup", onWindowPointerUp);
+
+    totalTimeLbl = document.createElement("span");
+    totalTimeLbl.className = "ss2-pr-time";
+    totalTimeLbl.title = "Section duration";
+    transport.appendChild(totalTimeLbl);
+
+    barIndEl = document.createElement("span");
+    barIndEl.className = "ss2-pr-barind";
+    barIndEl.title = "Current bar";
+    transport.appendChild(barIndEl);
 
     for (const [mKey, mLbl] of [["vocal", "V-Mute"], ["ins", "I-Mute"], ["chords", "C-Mute"]]) {
         const mb = document.createElement("button");
+        mb.type = "button";
         mb.className = "ss2-pr-btn";
         mb.textContent = mLbl;
+        mb.title = `Mute / unmute ${mKey === "vocal" ? "Vocal melody" : mKey === "ins" ? "Instrumental melody" : "Chords"} during playback`;
         mb.onclick = () => {
             mutes[mKey] = !mutes[mKey];
             mb.classList.toggle("danger", mutes[mKey]);
         };
-        topBar.appendChild(mb);
+        transport.appendChild(mb);
     }
+    modal.appendChild(topBar);
 
-    const voiceSel = document.createElement("select");
-    voiceSel.className = "ss2-pr-sel";
-    voiceSel.innerHTML = `<option value="vocal">Edit: Vocal Melody (Pink)</option><option value="ins">Edit: Inst. Melody (Cyan)</option>`;
-    voiceSel.value = editVoice;
-    voiceSel.onchange = () => {
-        editVoice = voiceSel.value;
-        selectedNotes.clear();
-        updateSelStatus();
-        drawGrid();
+    // Organised toolbar rows
+    const controlsEl = document.createElement("div");
+    controlsEl.className = "ss2-pr-controls";
+
+    const mkGroup = (title, cls, parent) => {
+        const g = document.createElement("div");
+        g.className = `ss2-pr-group ${cls}`;
+        const t = document.createElement("span");
+        t.className = "ss2-pr-group-title";
+        t.textContent = title;
+        g.appendChild(t);
+        parent.appendChild(g);
+        return g;
     };
-    topBar.appendChild(voiceSel);
 
-    const gridSel = document.createElement("select");
-    gridSel.className = "ss2-pr-sel";
-    gridSel.innerHTML = `
-        <option value="1">Grid: 1/4</option>
-        <option value="0.5">Grid: 1/8</option>
-        <option value="0.25" selected>Grid: 1/16</option>
-        <option value="0.125">Grid: 1/32</option>
-    `;
-    gridSel.value = String(gridQ);
-    gridSel.onchange = () => {
-        gridQ = Number(gridSel.value);
-        drawGrid();
+    const mkBtn = (label, parent, cls = "") => {
+        const b = document.createElement("button");
+        b.type = "button";
+        b.className = `ss2-pr-btn ${cls}`.trim();
+        b.textContent = label;
+        parent.appendChild(b);
+        return b;
     };
-    topBar.appendChild(gridSel);
 
-    const toolDrawBtn = document.createElement("button");
-    toolDrawBtn.className = "ss2-pr-btn active";
-    toolDrawBtn.textContent = "✏ Draw / Move";
+    // Row 1: Edit Mode + Selections (to its right) + Undo/Redo far right
+    // Row 2: Note operations (below Edit Mode) + Cross Clip
+    const row1 = document.createElement("div");
+    row1.className = "ss2-pr-row";
+    const row2 = document.createElement("div");
+    row2.className = "ss2-pr-row";
+    controlsEl.appendChild(row1);
+    controlsEl.appendChild(row2);
 
-    const toolSelectBtn = document.createElement("button");
-    toolSelectBtn.className = "ss2-pr-btn";
-    toolSelectBtn.textContent = "⬚ Select Box";
+    const editGroup = mkGroup("Edit Mode:", "ss2-pr-group-edit", row1);
+    const voiceInsBtn = mkBtn("🎸 Instrumental", editGroup, "edit-ins");
+    voiceInsBtn.title = "Edit Instrumental melody notes (Cyan)";
+    const voiceVocalBtn = mkBtn("🎤 Vocal", editGroup, "edit-vocal");
+    voiceVocalBtn.title = "Edit Vocal melody notes (Pink)";
 
-    const toolEraseBtn = document.createElement("button");
-    toolEraseBtn.className = "ss2-pr-btn";
-    toolEraseBtn.textContent = "🗑 Erase";
+    const selGroup = mkGroup("Selections:", "ss2-pr-group-sel", row1);
+    const toolSelectBtn = mkBtn("⬚ Select Box", selGroup);
+    toolSelectBtn.title = "Drag a box to select notes";
+    const selVocalAllBtn = mkBtn("🎤 All", selGroup, "voice-vocal");
+    selVocalAllBtn.title = "Switch Edit Mode to Vocal and select all Vocal notes";
+    const selInsAllBtn = mkBtn("🎸 All", selGroup, "voice-ins");
+    selInsAllBtn.title = "Switch Edit Mode to Instrumental and select all Instrumental notes";
+    const selAllBtn = mkBtn("☑ Select All", selGroup);
+    selAllBtn.title = "Select all notes in the active Edit Mode voice";
+    const deselBtn = mkBtn("☐ Deselect All", selGroup);
+    deselBtn.title = "Clear the current selection";
+    const copySelBtn = mkBtn("📋 Copy Selected", selGroup);
+    copySelBtn.title = "Copy selected notes to clipboard (Ctrl+C)";
+    const cutSelBtn = mkBtn("✂ Cut Selected", selGroup);
+    cutSelBtn.title = "Cut selected notes to clipboard (Ctrl+X)";
+    const pasteBtn = mkBtn("📥 Paste", selGroup);
+    pasteBtn.title = "Paste clipboard notes at the playhead / seek position (Ctrl+V)";
+    const pastePlaceBtn = mkBtn("📌 Paste in Place", selGroup);
+    pastePlaceBtn.title = "Paste clipboard notes at their original bar, offset and voice — ignores playhead, skips duplicates, fails cleanly if bars don't fit (Ctrl+Shift+V)";
+    const delSelBtn = mkBtn("🗑 Delete Selected", selGroup, "danger");
+    delSelBtn.title = "Delete selected notes (Del)";
+
+    const historyGroup = document.createElement("div");
+    historyGroup.className = "ss2-pr-history";
+    row1.appendChild(historyGroup);
+    const undoBtn = mkBtn("↩ Undo", historyGroup);
+    undoBtn.title = "Undo (Ctrl+Z)";
+    const redoBtn = mkBtn("↪ Redo", historyGroup);
+    redoBtn.title = "Redo (Ctrl+Y / Ctrl+Shift+Z)";
+
+    const opsGroup = mkGroup("Note operations:", "ss2-pr-group-ops", row2);
+    const toolDrawBtn = mkBtn("✏ Draw / Move", opsGroup);
+    toolDrawBtn.classList.add("active");
+    toolDrawBtn.title = "Draw new notes, drag to move, drag right edge to resize";
+    const toolSliceBtn = mkBtn("✂ Slice", opsGroup);
+    toolSliceBtn.title = "Click a note to slice it at the grid position, or drag through notes to slice them along the line";
+    const joinBtn = mkBtn("🔗 Join", opsGroup);
+    joinBtn.title = "Join adjacent same-pitch selected notes into one longer note (select 2+ notes with Shift+Click)";
+    const toolEraseBtn = mkBtn("🗑 Eraser", opsGroup);
+    toolEraseBtn.title = "Click a note to remove it";
+
+    const xclipGroup = mkGroup("Cross Clip:", "ss2-pr-group-xclip", row2);
+    const dupBtn = mkBtn("⧉ Duplicate", xclipGroup);
+    dupBtn.title = "Duplicate the selected voice notes from this clip into another DAW clip (or a new BLANK clip)";
+    const dupInsBtn = mkBtn("🎸", xclipGroup, "xclip-toggle voice-ins active");
+    dupInsBtn.title = "Duplicate: include Instrumental notes (Cyan)";
+    const dupVocalBtn = mkBtn("🎤", xclipGroup, "xclip-toggle voice-vocal active");
+    dupVocalBtn.title = "Duplicate: include Vocal notes (Pink)";
+    const dupToLbl = document.createElement("span");
+    dupToLbl.className = "ss2-pr-xclip-lbl";
+    dupToLbl.textContent = "to:";
+    xclipGroup.appendChild(dupToLbl);
+    const dupToSel = document.createElement("select");
+    dupToSel.className = "ss2-pr-sel ss2-pr-xclip-sel";
+    dupToSel.title = "Destination DAW clip — existing clip or a new BLANK clip";
+    xclipGroup.appendChild(dupToSel);
+
+    const impBtn = mkBtn("📥 Import", xclipGroup);
+    impBtn.title = "Import the selected voice notes from another DAW clip into this clip";
+    const impInsBtn = mkBtn("🎸", xclipGroup, "xclip-toggle voice-ins active");
+    impInsBtn.title = "Import: include Instrumental notes (Cyan)";
+    const impVocalBtn = mkBtn("🎤", xclipGroup, "xclip-toggle voice-vocal active");
+    impVocalBtn.title = "Import: include Vocal notes (Pink)";
+    const impFromLbl = document.createElement("span");
+    impFromLbl.className = "ss2-pr-xclip-lbl";
+    impFromLbl.textContent = "from:";
+    xclipGroup.appendChild(impFromLbl);
+    const impFromSel = document.createElement("select");
+    impFromSel.className = "ss2-pr-sel ss2-pr-xclip-sel";
+    impFromSel.title = "Source DAW clip to import notes from";
+    xclipGroup.appendChild(impFromSel);
+
+    modal.appendChild(controlsEl);
+
+    const crossClipState = {
+        dupIns: true,
+        dupVocal: true,
+        impIns: true,
+        impVocal: true,
+        clips: [],
+        busy: false,
+    };
 
     const setTool = (mode) => {
         toolMode = mode;
+        sliceHoverX = null;
         toolDrawBtn.classList.toggle("active", mode === "draw");
+        toolSliceBtn.classList.toggle("active", mode === "slice");
         toolSelectBtn.classList.toggle("active", mode === "select");
         toolEraseBtn.classList.toggle("active", mode === "erase");
+        gridCanvas.style.cursor = mode === "erase" ? "crosshair" : mode === "slice" ? "col-resize" : mode === "select" ? "cell" : "crosshair";
+        drawGrid();
     };
+
+    const updateVoiceUI = () => {
+        voiceVocalBtn.classList.toggle("active", editVoice === "vocal");
+        voiceInsBtn.classList.toggle("active", editVoice === "ins");
+        toolDrawBtn.classList.toggle("voice-vocal", editVoice === "vocal");
+        toolDrawBtn.classList.toggle("voice-ins", editVoice === "ins");
+    };
+
+    const setEditVoice = (voice) => {
+        if (editVoice === voice) return;
+        editVoice = voice;
+        selectedNotes.clear();
+        sliceHoverX = null;
+        updateVoiceUI();
+        updateSelStatus();
+        drawGrid();
+    };
+    voiceInsBtn.onclick = () => setEditVoice("ins");
+    voiceVocalBtn.onclick = () => setEditVoice("vocal");
+
     toolDrawBtn.onclick = () => setTool("draw");
+    toolSliceBtn.onclick = () => setTool("slice");
     toolSelectBtn.onclick = () => setTool("select");
     toolEraseBtn.onclick = () => setTool("erase");
-    topBar.appendChild(toolDrawBtn);
-    topBar.appendChild(toolSelectBtn);
-    topBar.appendChild(toolEraseBtn);
-
-    const selAllBtn = document.createElement("button");
-    selAllBtn.className = "ss2-pr-btn";
-    selAllBtn.textContent = "☑ Select All";
-
-    const deselBtn = document.createElement("button");
-    deselBtn.className = "ss2-pr-btn";
-    deselBtn.textContent = "☐ Deselect All";
-
-    const delSelBtn = document.createElement("button");
-    delSelBtn.className = "ss2-pr-btn danger";
-    delSelBtn.textContent = "✕ Del Sel";
 
     const selectAllNotes = () => {
         selectedNotes.clear();
@@ -511,6 +997,24 @@ export function openPianoRollModal({
         drawGrid();
     };
 
+    const selectVoiceAllNotes = (voice) => {
+        if (editVoice !== voice) {
+            editVoice = voice;
+            sliceHoverX = null;
+            updateVoiceUI();
+        }
+        selectedNotes.clear();
+        for (const b of bars) {
+            for (const n of getActiveList(b)) selectedNotes.add(n);
+        }
+        const voiceName = voice === "vocal" ? "🎤 Vocal" : "🎸 Instrumental";
+        const cnt = selectedNotes.size;
+        updateSelStatus(cnt > 0
+            ? `Selected all ${cnt} ${voiceName} note${cnt === 1 ? "" : "s"}`
+            : `No ${voiceName} notes in this clip`);
+        drawGrid();
+    };
+
     const deselectAllNotes = () => {
         selectedNotes.clear();
         updateSelStatus();
@@ -518,7 +1022,7 @@ export function openPianoRollModal({
     };
 
     const deleteSelectedNotes = () => {
-        if (selectedNotes.size === 0) return;
+        if (selectedNotes.size === 0) return false;
         pushUndo();
         for (const b of bars) {
             const list = getActiveList(b);
@@ -527,46 +1031,567 @@ export function openPianoRollModal({
             else b.ins_notes = filtered;
         }
         selectedNotes.clear();
+        updateHarmonyButtons();
         updateSelStatus();
         drawGrid();
+        return true;
     };
 
-    selAllBtn.onclick = selectAllNotes;
-    deselBtn.onclick = deselectAllNotes;
-    delSelBtn.onclick = deleteSelectedNotes;
-    topBar.appendChild(selAllBtn);
-    topBar.appendChild(deselBtn);
-    topBar.appendChild(delSelBtn);
-
-    const undoBtn = document.createElement("button");
-    undoBtn.className = "ss2-pr-btn";
-    undoBtn.textContent = "↩ Undo";
-    undoBtn.onclick = () => {
-        if (undoStack.length > 0) {
-            bars = JSON.parse(undoStack.pop());
-            selectedNotes.clear();
-            updateSelStatus();
-            rebuildRuler();
-            drawGrid();
+    const copySelectedNotes = (silent = false) => {
+        if (selectedNotes.size === 0) {
+            if (!silent) updateSelStatus("Select notes first to copy");
+            return false;
         }
+        const { starts } = computeBarStarts();
+        const items = [];
+        let minAbsQ = Infinity;
+        bars.forEach((b, bIdx) => {
+            for (const n of getActiveList(b)) {
+                if (!selectedNotes.has(n)) continue;
+                const absQ = starts[bIdx] + n.offset_q;
+                items.push({
+                    absQ,
+                    durQ: n.dur_q,
+                    midi: n.midi,
+                    barIdx: bIdx,
+                    localOffsetQ: n.offset_q,
+                });
+                minAbsQ = Math.min(minAbsQ, absQ);
+            }
+        });
+        if (!items.length) return false;
+        sharedClipboardNotes = {
+            voice: editVoice,
+            items: items.map((it) => ({
+                offsetQ: it.absQ - minAbsQ,
+                durQ: it.durQ,
+                midi: it.midi,
+                barIdx: it.barIdx,
+                localOffsetQ: it.localOffsetQ,
+            })),
+        };
+        if (!silent) {
+            const cnt = sharedClipboardNotes.items.length;
+            updateSelStatus(`📋 Copied ${cnt} note${cnt > 1 ? "s" : ""} — Ctrl+V pastes at the playhead, Ctrl+Shift+V pastes in place (same bar/offset/voice)`);
+        }
+        return true;
     };
-    topBar.appendChild(undoBtn);
 
-    const zoomInp = document.createElement("input");
-    zoomInp.type = "range";
-    zoomInp.min = "44";
-    zoomInp.max = "128";
-    zoomInp.value = String(pxPerQ);
-    zoomInp.style.width = "64px";
-    zoomInp.title = "Horizontal Zoom";
-    zoomInp.oninput = () => {
-        pxPerQ = Number(zoomInp.value);
-        resizeCanvases();
-        rebuildRuler();
+    const cutSelectedNotes = () => {
+        if (selectedNotes.size === 0) {
+            updateSelStatus("Select notes first to cut");
+            return;
+        }
+        if (!copySelectedNotes(true)) return;
+        const cnt = sharedClipboardNotes.items.length;
+        deleteSelectedNotes();
+        updateSelStatus(`✂ Cut ${cnt} note${cnt > 1 ? "s" : ""} — seek to a bar and press Paste (Ctrl+V) here or in another clip's Piano Roll`);
+    };
+
+    const pasteNotes = () => {
+        if (!sharedClipboardNotes?.items?.length) {
+            updateSelStatus("Clipboard is empty — copy or cut notes first");
+            return;
+        }
+        const { totalQ } = computeBarStarts();
+        if (!bars.length || totalQ <= 0) return;
+        const baseQ = Math.max(0, Math.min(totalQ - gridQ, Math.round(playheadQ / gridQ) * gridQ));
+        const placements = [];
+        for (const it of sharedClipboardNotes.items) {
+            const absQ = baseQ + it.offsetQ;
+            if (absQ >= totalQ - 1e-6) continue;
+            const { barIdx, barStartQ } = findBarAtQ(absQ);
+            const dstBar = bars[barIdx];
+            const dstLen = barLenQ(dstBar);
+            const localOff = Math.max(0, Math.min(dstLen - gridQ, absQ - barStartQ));
+            placements.push({
+                barIdx,
+                offset_q: localOff,
+                dur_q: Math.max(gridQ, Math.min(it.durQ, dstLen - localOff)),
+                midi: it.midi,
+            });
+        }
+        if (!placements.length) {
+            updateSelStatus("Nothing to paste here — seek earlier in the section");
+            return;
+        }
+        pushUndo();
+        selectedNotes.clear();
+        for (const pl of placements) {
+            const note = { offset_q: pl.offset_q, dur_q: pl.dur_q, midi: pl.midi };
+            getActiveList(bars[pl.barIdx]).push(note);
+            selectedNotes.add(note);
+        }
+        for (const b of bars) {
+            b.vocal_notes?.sort((a, c) => a.offset_q - c.offset_q);
+            b.ins_notes?.sort((a, c) => a.offset_q - c.offset_q);
+        }
+        updateHarmonyButtons();
+        updateSelStatus(`📥 Pasted ${placements.length} note${placements.length > 1 ? "s" : ""} at Bar ${getBarNumberAtQ(baseQ)}`);
         drawGrid();
     };
-    topBar.appendChild(zoomInp);
-    modal.appendChild(topBar);
+
+    const PASTE_PLACE_EPS = 1e-4;
+
+    const pasteInPlace = () => {
+        if (!sharedClipboardNotes?.items?.length) {
+            updateSelStatus("Clipboard is empty — copy or cut notes first");
+            return;
+        }
+        const clip = sharedClipboardNotes;
+        const targetVoice = clip.voice === "ins" ? "ins" : "vocal";
+        const voiceName = targetVoice === "vocal" ? "🎤 Vocal" : "🎸 Instrumental";
+
+        // Validate EVERY note fits in the destination bar layout before changing anything (atomic).
+        for (const it of clip.items) {
+            const barIdx = Number(it.barIdx);
+            if (!Number.isInteger(barIdx) || barIdx < 0) {
+                updateSelStatus("📌 Paste in Place failed: clipboard has no original bar position — copy the notes again from a clip");
+                return;
+            }
+            if (barIdx >= bars.length) {
+                updateSelStatus(`📌 Paste in Place failed: Bar ${barIdx + 1} is missing in this clip (${bars.length} bars). Use ＋ Empty Roll from the source, or a clip with matching bars.`);
+                return;
+            }
+            const barLen = barLenQ(bars[barIdx]);
+            const off = Number(it.localOffsetQ);
+            const dur = Number(it.durQ);
+            if (!Number.isFinite(off) || !Number.isFinite(dur) || off < -PASTE_PLACE_EPS || off + dur > barLen + PASTE_PLACE_EPS) {
+                updateSelStatus(`📌 Paste in Place failed: Bar ${barIdx + 1} is too short for ${midiName(it.midi)} at offset ${Number.isFinite(off) ? off.toFixed(2) : "?"} q (bar holds ${Number(barLen).toFixed(2)} q). Nothing was pasted.`);
+                return;
+            }
+        }
+
+        // Plan inserts and skip notes identical to ones already on the target voice.
+        const planned = [];
+        const workingLists = new Map();
+        let duplicateCount = 0;
+        for (const it of clip.items) {
+            const bar = bars[it.barIdx];
+            if (!bar.vocal_notes) bar.vocal_notes = [];
+            if (!bar.ins_notes) bar.ins_notes = [];
+            const voiceList = targetVoice === "vocal" ? bar.vocal_notes : bar.ins_notes;
+            let working = workingLists.get(bar);
+            if (!working) {
+                working = voiceList.slice();
+                workingLists.set(bar, working);
+            }
+            const off = Number(it.localOffsetQ);
+            const dur = Number(it.durQ);
+            const isDup = working.some((n) => n.midi === it.midi
+                && Math.abs(Number(n.offset_q) - off) <= PASTE_PLACE_EPS
+                && Math.abs(Number(n.dur_q) - dur) <= PASTE_PLACE_EPS);
+            if (isDup) {
+                duplicateCount++;
+                continue;
+            }
+            const newNote = { offset_q: off, dur_q: dur, midi: it.midi };
+            working.push(newNote);
+            planned.push({ barIdx: it.barIdx, note: newNote });
+        }
+        if (!planned.length) {
+            updateSelStatus(`📌 Paste in Place: all ${duplicateCount} note${duplicateCount === 1 ? "" : "s"} already exist in ${voiceName} — nothing changed`);
+            return;
+        }
+
+        pushUndo();
+        if (editVoice !== targetVoice) {
+            editVoice = targetVoice;
+            sliceHoverX = null;
+            updateVoiceUI();
+        }
+        selectedNotes.clear();
+        for (const pl of planned) {
+            getActiveList(bars[pl.barIdx]).push(pl.note);
+            selectedNotes.add(pl.note);
+        }
+        for (const b of bars) {
+            b.vocal_notes?.sort((a, c) => a.offset_q - c.offset_q);
+            b.ins_notes?.sort((a, c) => a.offset_q - c.offset_q);
+        }
+        const dupSuffix = duplicateCount ? ` (${duplicateCount} duplicate${duplicateCount === 1 ? "" : "s"} skipped)` : "";
+        updateHarmonyButtons();
+        updateSelStatus(`📌 Pasted ${planned.length} note${planned.length === 1 ? "" : "s"} in place into ${voiceName}${dupSuffix}`);
+        drawGrid();
+
+        // Scroll the first inserted note into view if it is outside the current viewport.
+        const first = planned[0];
+        const { starts } = computeBarStarts();
+        const nx = (starts[first.barIdx] + first.note.offset_q) * pxPerQ;
+        const ny = (MAX_MIDI - first.note.midi) * rowH;
+        if (nx < canvasScroll.scrollLeft + 20 || nx > canvasScroll.scrollLeft + canvasScroll.clientWidth - 40) {
+            canvasScroll.scrollLeft = Math.max(0, nx - canvasScroll.clientWidth * 0.2);
+            rulerScroll.scrollLeft = canvasScroll.scrollLeft;
+        }
+        if (ny < canvasScroll.scrollTop + 20 || ny > canvasScroll.scrollTop + canvasScroll.clientHeight - 30) {
+            canvasScroll.scrollTop = Math.max(0, ny - canvasScroll.clientHeight * 0.35);
+            keysScroll.scrollTop = canvasScroll.scrollTop;
+        }
+    };
+
+    const joinSelectedNotes = () => {
+        if (selectedNotes.size === 0) {
+            updateSelStatus("🔗 Select two adjacent same-pitch notes (Shift+Click) — or one note next to its neighbour — then press Join");
+            return;
+        }
+        const notesToConsider = new Set(selectedNotes);
+        if (selectedNotes.size === 1) {
+            const only = [...selectedNotes][0];
+            let found = false;
+            for (const b of bars) {
+                const list = getActiveList(b);
+                if (!list.includes(only)) continue;
+                const curEnd = only.offset_q + only.dur_q;
+                let next = null;
+                let prev = null;
+                for (const n of list) {
+                    if (n === only || n.midi !== only.midi) continue;
+                    if (Math.abs(n.offset_q - curEnd) < 1e-6) next = n;
+                    if (Math.abs(n.offset_q + n.dur_q - only.offset_q) < 1e-6) prev = n;
+                }
+                if (next) { notesToConsider.add(next); found = true; }
+                else if (prev) { notesToConsider.add(prev); found = true; }
+                break;
+            }
+            if (!found) {
+                updateSelStatus("🔗 No adjacent same-pitch note found to join");
+                return;
+            }
+        }
+        let anyMerge = false;
+        for (const b of bars) {
+            const list = getActiveList(b);
+            const sel = list.filter((n) => notesToConsider.has(n)).sort((a, c) => a.offset_q - c.offset_q || a.midi - c.midi);
+            for (let i = 0; i < sel.length - 1 && !anyMerge; i++) {
+                const cur = sel[i];
+                for (let j = i + 1; j < sel.length; j++) {
+                    const nxt = sel[j];
+                    if (nxt.midi !== cur.midi) continue;
+                    if (Math.abs(nxt.offset_q - (cur.offset_q + cur.dur_q)) < 1e-6) { anyMerge = true; break; }
+                }
+            }
+            if (anyMerge) break;
+        }
+        if (!anyMerge) {
+            updateSelStatus("🔗 Selected notes must touch end-to-end and share the same pitch");
+            return;
+        }
+        pushUndo();
+        let mergedCount = 0;
+        for (const b of bars) {
+            const list = getActiveList(b);
+            const sel = list.filter((n) => notesToConsider.has(n)).sort((a, c) => a.offset_q - c.offset_q || a.midi - c.midi);
+            for (const cur of sel) {
+                if (!list.includes(cur)) continue;
+                let extended = true;
+                while (extended) {
+                    extended = false;
+                    const curEnd = cur.offset_q + cur.dur_q;
+                    for (const nxt of [...list]) {
+                        if (nxt === cur || !notesToConsider.has(nxt) || nxt.midi !== cur.midi) continue;
+                        if (Math.abs(nxt.offset_q - curEnd) < 1e-6) {
+                            cur.dur_q += nxt.dur_q;
+                            list.splice(list.indexOf(nxt), 1);
+                            notesToConsider.delete(nxt);
+                            notesToConsider.add(cur);
+                            mergedCount++;
+                            extended = true;
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        selectedNotes.clear();
+        for (const b of bars) {
+            const list = getActiveList(b);
+            for (const n of notesToConsider) {
+                if (list.includes(n)) selectedNotes.add(n);
+            }
+        }
+        const firstSel = [...selectedNotes][0];
+        if (firstSel) playTone(firstSel.midi, 0.1);
+        updateHarmonyButtons();
+        updateSelStatus(`🔗 Joined notes (${mergedCount} join${mergedCount > 1 ? "s" : ""})`);
+        drawGrid();
+    };
+
+    const refreshTitle = () => {
+        titleEl.textContent = `🎹 Piano Roll — % ${clipLabel} (${bars.length} bars · Key: ${activeKey} · ♩=${bpm})${isDraft ? " · ✎ Empty Draft" : ""}`;
+    };
+
+    const cloneNoteList = (list) => JSON.parse(JSON.stringify(list || []));
+
+    const getOtherDawClips = () => {
+        const clips = (typeof getDawClips === "function" ? getDawClips() : []) || [];
+        return clips.filter((c) => c && (!currentClipId || c.id !== currentClipId));
+    };
+
+    const clipChoiceLabel = (c) => `${c.isBlank ? "BLANK" : "% " + c.label} · ${c.barCount} bars`;
+
+    const updateCrossClipButtons = () => {
+        dupInsBtn.classList.toggle("active", crossClipState.dupIns);
+        dupVocalBtn.classList.toggle("active", crossClipState.dupVocal);
+        impInsBtn.classList.toggle("active", crossClipState.impIns);
+        impVocalBtn.classList.toggle("active", crossClipState.impVocal);
+        const hasDupVoice = crossClipState.dupIns || crossClipState.dupVocal;
+        const hasImpVoice = crossClipState.impIns || crossClipState.impVocal;
+        dupBtn.disabled = crossClipState.busy || !hasDupVoice || !dupToSel.value;
+        impBtn.disabled = crossClipState.busy || !hasImpVoice || !impFromSel.value || crossClipState.clips.length === 0;
+    };
+
+    const refreshCrossClipChoices = () => {
+        const others = getOtherDawClips();
+        crossClipState.clips = others;
+
+        const prevTo = dupToSel.value;
+        dupToSel.innerHTML = "";
+        for (const c of others) {
+            const o = document.createElement("option");
+            o.value = c.id;
+            o.textContent = clipChoiceLabel(c);
+            dupToSel.appendChild(o);
+        }
+        const newBlankOpt = document.createElement("option");
+        newBlankOpt.value = "__new_blank__";
+        newBlankOpt.textContent = "➕ New BLANK clip";
+        dupToSel.appendChild(newBlankOpt);
+        if (prevTo && [...dupToSel.options].some((o) => o.value === prevTo)) dupToSel.value = prevTo;
+        else if (others.length) dupToSel.value = others[0].id;
+        else dupToSel.value = "__new_blank__";
+
+        const prevFrom = impFromSel.value;
+        impFromSel.innerHTML = "";
+        if (!others.length) {
+            const o = document.createElement("option");
+            o.value = "";
+            o.textContent = "— no other clips —";
+            impFromSel.appendChild(o);
+            impFromSel.disabled = true;
+        } else {
+            impFromSel.disabled = false;
+            for (const c of others) {
+                const o = document.createElement("option");
+                o.value = c.id;
+                o.textContent = clipChoiceLabel(c);
+                impFromSel.appendChild(o);
+            }
+            if (prevFrom && [...impFromSel.options].some((o) => o.value === prevFrom)) impFromSel.value = prevFrom;
+            else impFromSel.value = others[0].id;
+        }
+        updateCrossClipButtons();
+    };
+
+    const duplicateToTargetClip = async () => {
+        if (crossClipState.busy) return;
+        const includeIns = crossClipState.dupIns;
+        const includeVocal = crossClipState.dupVocal;
+        if (!includeIns && !includeVocal) {
+            updateSelStatus("Cross Clip: enable 🎸 Instrumental and/or 🎤 Vocal first");
+            return;
+        }
+        const targetId = dupToSel.value;
+        if (!targetId) {
+            updateSelStatus("Cross Clip: choose a destination clip in the 'to:' dropdown");
+            return;
+        }
+        crossClipState.busy = true;
+        updateCrossClipButtons();
+        const voiceLabel = [includeIns ? "🎸 Instrumental" : null, includeVocal ? "🎤 Vocal" : null].filter(Boolean).join(" + ");
+        try {
+            const lastSourceBar = bars[bars.length - 1] || { meter_num: 4, meter_den: 4, key: activeKey || "C", bpm };
+            if (targetId === "__new_blank__") {
+                if (typeof createBlankDawClip !== "function") throw new Error("Cross-clip blank creation is unavailable.");
+                const barCount = Math.max(8, bars.length);
+                const newBars = [];
+                for (let i = 0; i < barCount; i++) {
+                    const sb = bars[i];
+                    const settings = sb || lastSourceBar;
+                    newBars.push({
+                        meter_num: settings.meter_num || 4,
+                        meter_den: settings.meter_den || 4,
+                        key: settings.key || activeKey || "C",
+                        bpm: settings.bpm || bpm,
+                        chords: [],
+                        vocal_notes: includeVocal && sb ? cloneNoteList(sb.vocal_notes) : [],
+                        ins_notes: includeIns && sb ? cloneNoteList(sb.ins_notes) : [],
+                    });
+                }
+                const created = await createBlankDawClip(newBars);
+                refreshCrossClipChoices();
+                if (created?.id) {
+                    dupToSel.value = created.id;
+                    updateCrossClipButtons();
+                }
+                updateSelStatus(`⧉ Duplicated ${voiceLabel} notes → new BLANK clip (${barCount} bars)`);
+            } else {
+                if (typeof fetchClipBarsById !== "function" || typeof saveDawClipBarsById !== "function") {
+                    throw new Error("Cross-clip editing is unavailable.");
+                }
+                const targetInfo = crossClipState.clips.find((c) => c.id === targetId);
+                const targetData = await fetchClipBarsById(targetId);
+                const targetBars = (Array.isArray(targetData.bars) ? targetData.bars : []).map((b) => ({
+                    ...b,
+                    chords: cloneNoteList(b.chords),
+                    vocal_notes: cloneNoteList(b.vocal_notes),
+                    ins_notes: cloneNoteList(b.ins_notes),
+                }));
+                const newLen = Math.max(targetBars.length, bars.length);
+                for (let i = 0; i < newLen; i++) {
+                    const sb = bars[i];
+                    if (targetBars[i]) {
+                        if (includeVocal) targetBars[i].vocal_notes = sb ? cloneNoteList(sb.vocal_notes) : [];
+                        if (includeIns) targetBars[i].ins_notes = sb ? cloneNoteList(sb.ins_notes) : [];
+                    } else {
+                        const settings = sb || lastSourceBar;
+                        targetBars.push({
+                            meter_num: settings.meter_num || 4,
+                            meter_den: settings.meter_den || 4,
+                            key: settings.key || activeKey || "C",
+                            bpm: settings.bpm || bpm,
+                            chords: [],
+                            vocal_notes: includeVocal && sb ? cloneNoteList(sb.vocal_notes) : [],
+                            ins_notes: includeIns && sb ? cloneNoteList(sb.ins_notes) : [],
+                        });
+                    }
+                }
+                await saveDawClipBarsById(targetId, targetBars);
+                refreshCrossClipChoices();
+                const destLabel = targetInfo ? (targetInfo.isBlank ? "BLANK" : `% ${targetInfo.label}`) : "clip";
+                updateSelStatus(`⧉ Duplicated ${voiceLabel} notes → ${destLabel} (${targetBars.length} bars)`);
+            }
+        } catch (err) {
+            console.warn("Cross Clip duplicate failed:", err);
+            updateSelStatus("⚠ Cross Clip duplicate failed: " + (err?.message || err));
+        } finally {
+            crossClipState.busy = false;
+            updateCrossClipButtons();
+        }
+    };
+
+    const importFromSourceClip = async () => {
+        if (crossClipState.busy) return;
+        const includeIns = crossClipState.impIns;
+        const includeVocal = crossClipState.impVocal;
+        if (!includeIns && !includeVocal) {
+            updateSelStatus("Cross Clip: enable 🎸 Instrumental and/or 🎤 Vocal first");
+            return;
+        }
+        const sourceId = impFromSel.value;
+        if (!sourceId) {
+            updateSelStatus("Cross Clip: no other DAW clip available to import from");
+            return;
+        }
+        crossClipState.busy = true;
+        updateCrossClipButtons();
+        const voiceLabel = [includeIns ? "🎸 Instrumental" : null, includeVocal ? "🎤 Vocal" : null].filter(Boolean).join(" + ");
+        try {
+            if (typeof fetchClipBarsById !== "function") throw new Error("Cross-clip import is unavailable.");
+            const sourceInfo = crossClipState.clips.find((c) => c.id === sourceId);
+            const sourceData = await fetchClipBarsById(sourceId);
+            const srcBars = Array.isArray(sourceData.bars) ? sourceData.bars : [];
+            if (!srcBars.length) throw new Error("Source clip has no bars.");
+            pushUndo();
+            if (isPlaying || isPaused) stopPlayback();
+            const newLen = Math.max(bars.length, srcBars.length);
+            while (bars.length < newLen) {
+                const sb = srcBars[bars.length] || srcBars[srcBars.length - 1] || bars[bars.length - 1]
+                    || { meter_num: 4, meter_den: 4, key: activeKey || "C", bpm };
+                bars.push({
+                    meter_num: sb.meter_num || 4,
+                    meter_den: sb.meter_den || 4,
+                    key: sb.key || activeKey || "C",
+                    bpm: sb.bpm || bpm,
+                    chords: [],
+                    vocal_notes: [],
+                    ins_notes: [],
+                });
+            }
+            for (let i = 0; i < bars.length; i++) {
+                const sb = srcBars[i];
+                if (includeVocal) bars[i].vocal_notes = sb ? cloneNoteList(sb.vocal_notes) : [];
+                if (includeIns) bars[i].ins_notes = sb ? cloneNoteList(sb.ins_notes) : [];
+            }
+            selectedNotes.clear();
+            sliceHoverX = null;
+            refreshTitle();
+            resizeCanvases();
+            rebuildRuler();
+            updateHarmonyButtons();
+            updateSelStatus(`📥 Imported ${voiceLabel} notes from ${sourceInfo ? (sourceInfo.isBlank ? "BLANK" : `% ${sourceInfo.label}`) : "clip"} (${srcBars.length} bars)`);
+            updateTransportUI();
+            drawGrid();
+        } catch (err) {
+            console.warn("Cross Clip import failed:", err);
+            updateSelStatus("⚠ Cross Clip import failed: " + (err?.message || err));
+        } finally {
+            crossClipState.busy = false;
+            updateCrossClipButtons();
+        }
+    };
+
+    dupInsBtn.onclick = () => { crossClipState.dupIns = !crossClipState.dupIns; updateCrossClipButtons(); };
+    dupVocalBtn.onclick = () => { crossClipState.dupVocal = !crossClipState.dupVocal; updateCrossClipButtons(); };
+    impInsBtn.onclick = () => { crossClipState.impIns = !crossClipState.impIns; updateCrossClipButtons(); };
+    impVocalBtn.onclick = () => { crossClipState.impVocal = !crossClipState.impVocal; updateCrossClipButtons(); };
+    dupToSel.onchange = updateCrossClipButtons;
+    impFromSel.onchange = updateCrossClipButtons;
+    dupBtn.onclick = duplicateToTargetClip;
+    impBtn.onclick = importFromSourceClip;
+
+    const afterBarsChange = () => {
+        if (isPlaying || isPaused) stopPlayback();
+        const { totalQ } = computeBarStarts();
+        playheadQ = Math.max(0, Math.min(totalQ, playheadQ));
+        selectedNotes.clear();
+        sliceHoverX = null;
+        refreshTitle();
+        updateHarmonyButtons();
+        updateSelStatus();
+        resizeCanvases();
+        rebuildRuler();
+        updateTransportUI();
+        drawGrid();
+    };
+
+    const doUndo = () => {
+        if (!undoStack.length) return;
+        redoStack.push(JSON.stringify(bars));
+        bars = JSON.parse(undoStack.pop());
+        updateHistoryButtons();
+        afterBarsChange();
+    };
+
+    const doRedo = () => {
+        if (!redoStack.length) return;
+        undoStack.push(JSON.stringify(bars));
+        bars = JSON.parse(redoStack.pop());
+        updateHistoryButtons();
+        afterBarsChange();
+    };
+
+    updateHistoryButtons = () => {
+        if (undoBtn) undoBtn.disabled = undoStack.length === 0;
+        if (redoBtn) redoBtn.disabled = redoStack.length === 0;
+        const noClipboard = !(sharedClipboardNotes?.items?.length);
+        if (pasteBtn) pasteBtn.disabled = noClipboard;
+        if (pastePlaceBtn) pastePlaceBtn.disabled = noClipboard;
+    };
+
+    joinBtn.onclick = joinSelectedNotes;
+    selVocalAllBtn.onclick = () => selectVoiceAllNotes("vocal");
+    selInsAllBtn.onclick = () => selectVoiceAllNotes("ins");
+    selAllBtn.onclick = selectAllNotes;
+    deselBtn.onclick = deselectAllNotes;
+    copySelBtn.onclick = () => copySelectedNotes();
+    cutSelBtn.onclick = cutSelectedNotes;
+    pasteBtn.onclick = pasteNotes;
+    pastePlaceBtn.onclick = pasteInPlace;
+    delSelBtn.onclick = deleteSelectedNotes;
+    undoBtn.onclick = doUndo;
+    redoBtn.onclick = doRedo;
+    updateVoiceUI();
+    updateHistoryButtons();
 
     // Harmony & Chord-Preset Bar
     const harmBar = document.createElement("div");
@@ -632,10 +1657,8 @@ export function openPianoRollModal({
                 const data = await resp.json();
                 if (Array.isArray(data?.bars)) {
                     bars = data.bars;
-                    selectedNotes.clear();
-                    updateSelStatus();
-                    rebuildRuler();
-                    drawGrid();
+                    afterBarsChange();
+                    updateHistoryButtons();
                 }
             }
         } catch (err) {
@@ -654,6 +1677,111 @@ export function openPianoRollModal({
     snapNowBtn.textContent = "⚡ Snap Notes to Chords";
     snapNowBtn.onclick = () => callHarmonize(false, snapSel.value === "none" ? "smart" : snapSel.value);
     harmBar.appendChild(snapNowBtn);
+
+    const clearChordsBtn = document.createElement("button");
+    clearChordsBtn.type = "button";
+    clearChordsBtn.className = "ss2-pr-btn";
+    clearChordsBtn.textContent = "🧹 Clear All Chords";
+    clearChordsBtn.title = "Remove every chord event from this clip (notes, selected notes, bar count and timing stay)";
+    harmBar.appendChild(clearChordsBtn);
+
+    const trimEndBtn = document.createElement("button");
+    trimEndBtn.type = "button";
+    trimEndBtn.className = "ss2-pr-btn";
+    trimEndBtn.textContent = "✂ Trim Empty End";
+    trimEndBtn.title = "Remove empty trailing bars after the last whole bar containing any note or chord";
+    harmBar.appendChild(trimEndBtn);
+
+    const getChordCount = () => bars.reduce((n, b) => n + (b.chords?.length || 0), 0);
+    const getLastContentBarIdx = () => {
+        let last = -1;
+        bars.forEach((b, i) => {
+            if ((b.vocal_notes?.length || 0) + (b.ins_notes?.length || 0) + (b.chords?.length || 0) > 0) last = i;
+        });
+        return last;
+    };
+
+    updateHarmonyButtons = () => {
+        const chordCount = getChordCount();
+        clearChordsBtn.disabled = chordCount === 0;
+        clearChordsBtn.textContent = chordCount ? `🧹 Clear All Chords (${chordCount})` : "🧹 Clear All Chords";
+        const last = getLastContentBarIdx();
+        trimEndBtn.disabled = last < 0 || last >= bars.length - 1;
+    };
+
+    const clearAllChords = () => {
+        const totalChords = getChordCount();
+        if (!totalChords) {
+            updateSelStatus("No chords to clear");
+            return;
+        }
+        const wasPlaying = isPlaying;
+        const resumeAtQ = wasPlaying ? getCurrentPlayheadQ() : playheadQ;
+        if (wasPlaying) clearPlayNodes();
+        pushUndo();
+        let removed = 0;
+        for (const b of bars) {
+            removed += (b.chords?.length || 0);
+            b.chords = [];
+        }
+        updateHarmonyButtons();
+        rebuildRuler();
+        if (wasPlaying) scheduleFrom(resumeAtQ);
+        updateSelStatus(`🧹 Cleared ${removed} chord${removed === 1 ? "" : "s"} — notes, selection, bars and timing kept`);
+        drawGrid();
+    };
+
+    const trimClipToBar = (keepLastIdx, isEndHere = false) => {
+        const oldLen = bars.length;
+        if (keepLastIdx < 0 || keepLastIdx >= oldLen - 1) return false;
+        pushUndo();
+        if (isPlaying || isPaused) stopPlayback();
+        bars = bars.slice(0, keepLastIdx + 1);
+        for (const n of [...selectedNotes]) {
+            if (!bars.some((b) => b.vocal_notes?.includes(n) || b.ins_notes?.includes(n))) selectedNotes.delete(n);
+        }
+        sliceHoverX = null;
+        const { totalQ } = computeBarStarts();
+        if (playheadQ > totalQ) playheadQ = totalQ;
+        const removed = oldLen - bars.length;
+        refreshTitle();
+        resizeCanvases();
+        rebuildRuler();
+        updateTransportUI();
+        updateHarmonyButtons();
+        updateSelStatus(isEndHere
+            ? `✂ Ended clip at Bar ${keepLastIdx + 1} — removed ${removed} bar${removed === 1 ? "" : "s"}`
+            : `✂ Trimmed ${removed} empty trailing bar${removed === 1 ? "" : "s"} — now ${bars.length} bar${bars.length === 1 ? "" : "s"}`);
+        drawGrid();
+        return true;
+    };
+
+    const trimEmptyEnd = () => {
+        const last = getLastContentBarIdx();
+        if (last < 0) {
+            updateSelStatus("Nothing to trim — clip has no notes or chords, so its length stays the same");
+            return;
+        }
+        if (last >= bars.length - 1) {
+            updateSelStatus("Nothing to trim — the last bar already contains notes or chords");
+            return;
+        }
+        trimClipToBar(last, false);
+    };
+
+    const endClipHereAtBar = (barIdx) => {
+        if (barIdx < 0 || barIdx >= bars.length - 1) return;
+        const removedBars = bars.slice(barIdx + 1);
+        const removesMusic = removedBars.some((b) => (b.vocal_notes?.length || 0) + (b.ins_notes?.length || 0) + (b.chords?.length || 0) > 0);
+        if (removesMusic) {
+            const ok = confirm(`End clip here at Bar ${barIdx + 1}?\n\nThis removes Bars ${barIdx + 2}–${bars.length}, which contain notes or chords. Undo is available.`);
+            if (!ok) return;
+        }
+        trimClipToBar(barIdx, true);
+    };
+
+    clearChordsBtn.onclick = () => clearAllChords();
+    trimEndBtn.onclick = () => trimEmptyEnd();
 
     const managePresetsBtn = document.createElement("button");
     managePresetsBtn.className = "ss2-pr-btn";
@@ -701,7 +1829,7 @@ export function openPianoRollModal({
     keysScroll.className = "ss2-pr-keys-scroll";
     const keysCanvas = document.createElement("canvas");
     keysCanvas.width = 62;
-    keysCanvas.height = NUM_ROWS * ROW_H;
+    keysCanvas.height = NUM_ROWS * rowH;
     keysCanvas.draggable = false;
     keysCanvas.addEventListener("dragstart", (e) => e.preventDefault());
     keysScroll.appendChild(keysCanvas);
@@ -729,26 +1857,28 @@ export function openPianoRollModal({
         const scaleSet = getKeyScaleSet(activeKey);
         for (let m = MAX_MIDI; m >= MIN_MIDI; m--) {
             const r = MAX_MIDI - m;
-            const y = r * ROW_H;
+            const y = r * rowH;
             const pc = m % 12;
             const isBlack = BLACK_PCS.has(pc);
             const inScale = scaleSet.has(pc);
             ctx.fillStyle = isBlack ? "#1e222e" : (inScale ? "#e2e8f0" : "#cbd5e1");
-            ctx.fillRect(0, y, 62, ROW_H - 1);
+            ctx.fillRect(0, y, 62, rowH - 1);
             if (!isBlack && inScale) {
                 ctx.fillStyle = "rgba(56, 189, 248, 0.25)";
-                ctx.fillRect(0, y, 6, ROW_H - 1);
+                ctx.fillRect(0, y, 6, rowH - 1);
             }
             ctx.fillStyle = isBlack ? "#94a3b8" : "#1e293b";
             ctx.font = pc === 0 ? "bold 10px sans-serif" : "9px sans-serif";
-            ctx.fillText(midiName(m), 10, y + ROW_H - 3);
+            ctx.fillText(midiName(m), 10, y + rowH - 3);
         }
     };
 
     const resizeCanvases = () => {
         const { totalQ } = computeBarStarts();
         gridCanvas.width = Math.max(400, Math.ceil(totalQ * pxPerQ));
-        gridCanvas.height = NUM_ROWS * ROW_H;
+        gridCanvas.height = NUM_ROWS * rowH;
+        const keyCanvasH = NUM_ROWS * rowH;
+        if (keysCanvas.height !== keyCanvasH) keysCanvas.height = keyCanvasH;
         rulerInner.style.width = `${gridCanvas.width}px`;
     };
 
@@ -762,10 +1892,26 @@ export function openPianoRollModal({
             bEl.style.left = `${starts[bIdx] * pxPerQ}px`;
             bEl.style.width = `${bW}px`;
 
+            const bTop = document.createElement("div");
+            bTop.className = "ss2-pr-bar-top";
             const bTitle = document.createElement("span");
             bTitle.style.color = "#94a3b8";
             bTitle.textContent = `Bar ${bIdx + 1}`;
-            bEl.appendChild(bTitle);
+            bTop.appendChild(bTitle);
+            if (bIdx < bars.length - 1) {
+                const endBtn = document.createElement("button");
+                endBtn.type = "button";
+                endBtn.className = "ss2-pr-endhere-btn";
+                endBtn.textContent = bW < 120 ? "✂" : "✂ End here";
+                endBtn.title = `End clip here — keep Bars 1–${bIdx + 1} and remove Bars ${bIdx + 2}–${bars.length} (asks to confirm if music would be removed)`;
+                endBtn.onclick = (e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    endClipHereAtBar(bIdx);
+                };
+                bTop.appendChild(endBtn);
+            }
+            bEl.appendChild(bTop);
 
             const chordSym = b.chords?.[0]?.symbol || "-";
             const chPill = document.createElement("span");
@@ -783,6 +1929,7 @@ export function openPianoRollModal({
                         pushUndo();
                         b.chords = picked ? [{ offset_q: 0, symbol: picked }] : [];
                         rebuildRuler();
+                        updateHarmonyButtons();
                         drawGrid();
                     },
                 });
@@ -806,7 +1953,7 @@ export function openPianoRollModal({
 
         for (let m = MAX_MIDI; m >= MIN_MIDI; m--) {
             const r = MAX_MIDI - m;
-            const y = r * ROW_H;
+            const y = r * rowH;
             const pc = m % 12;
             const isBlack = BLACK_PCS.has(pc);
             const inScale = scaleSet.has(pc);
@@ -816,13 +1963,13 @@ export function openPianoRollModal({
             if (inScale) bg = isBlack ? "#111622" : "#171d2b";
             if (inChord) bg = "#1e2420";
             ctx.fillStyle = bg;
-            ctx.fillRect(0, y, w, ROW_H);
+            ctx.fillRect(0, y, w, rowH);
 
             ctx.strokeStyle = pc === 0 ? "#2c3548" : "#191f2e";
             ctx.lineWidth = 1;
             ctx.beginPath();
-            ctx.moveTo(0, y + ROW_H - 0.5);
-            ctx.lineTo(w, y + ROW_H - 0.5);
+            ctx.moveTo(0, y + rowH - 0.5);
+            ctx.lineTo(w, y + rowH - 0.5);
             ctx.stroke();
         }
 
@@ -852,8 +1999,8 @@ export function openPianoRollModal({
                 for (const n of list) {
                     const x = (bStartQ + n.offset_q) * pxPerQ;
                     const nw = Math.max(6, n.dur_q * pxPerQ - 1);
-                    const y = (MAX_MIDI - n.midi) * ROW_H + 1;
-                    const nh = ROW_H - 2;
+                    const y = (MAX_MIDI - n.midi) * rowH + 1;
+                    const nh = rowH - 2;
                     const isSel = isActive && selectedNotes.has(n);
 
                     ctx.fillStyle = isSel ? "#f59e0b" : fillCol;
@@ -894,6 +2041,19 @@ export function openPianoRollModal({
             ctx.setLineDash([]);
         }
 
+        if (sliceHoverX != null) {
+            const sx = Math.round(sliceHoverX) + 0.5;
+            ctx.strokeStyle = "#fbbf24";
+            ctx.lineWidth = 1.5;
+            ctx.setLineDash([3, 3]);
+            ctx.beginPath();
+            ctx.moveTo(sx, 0);
+            ctx.lineTo(sx, h);
+            ctx.stroke();
+            ctx.setLineDash([]);
+            ctx.lineWidth = 1;
+        }
+
         if (playheadQ >= 0) {
             const px = Math.round(playheadQ * pxPerQ) + 0.5;
             ctx.strokeStyle = "#facc15";
@@ -911,7 +2071,7 @@ export function openPianoRollModal({
         const x = Math.max(0, Math.min(gridCanvas.width, ev.clientX - rect.left));
         const y = Math.max(0, Math.min(gridCanvas.height - 1, ev.clientY - rect.top));
         const q = x / pxPerQ;
-        const midi = MAX_MIDI - Math.floor(y / ROW_H);
+        const midi = MAX_MIDI - Math.floor(y / rowH);
         return { x, y, q, midi: Math.max(MIN_MIDI, Math.min(MAX_MIDI, midi)) };
     };
 
@@ -942,7 +2102,60 @@ export function openPianoRollModal({
         return null;
     };
 
+    const splitNoteAtLocal = (barIdx, note, localCut) => {
+        const list = getActiveList(bars[barIdx]);
+        const oldEnd = note.offset_q + note.dur_q;
+        if (localCut - note.offset_q < gridQ - 1e-6 || oldEnd - localCut < gridQ - 1e-6) return false;
+        const right = { offset_q: localCut, dur_q: oldEnd - localCut, midi: note.midi };
+        note.dur_q = localCut - note.offset_q;
+        list.push(right);
+        if (selectedNotes.has(note)) selectedNotes.add(right);
+        return true;
+    };
+
+    const sliceAllAtAbsQ = (absQ, dragRef = null) => {
+        const { starts } = computeBarStarts();
+        const targets = [];
+        bars.forEach((b, bIdx) => {
+            const localCut = absQ - starts[bIdx];
+            for (const n of getActiveList(b)) {
+                const nEnd = n.offset_q + n.dur_q;
+                if (localCut - n.offset_q >= gridQ - 1e-6 && nEnd - localCut >= gridQ - 1e-6) {
+                    targets.push({ barIdx: bIdx, note: n, localCut });
+                }
+            }
+        });
+        if (!targets.length) return false;
+        if (dragRef) {
+            if (!dragRef.pushedUndo) {
+                pushUndo();
+                dragRef.pushedUndo = true;
+            }
+        } else {
+            pushUndo();
+        }
+        let sliced = 0;
+        for (const t of targets) {
+            if (splitNoteAtLocal(t.barIdx, t.note, t.localCut)) sliced++;
+        }
+        if (sliced) {
+            for (const b of bars) {
+                b.vocal_notes?.sort((a, c) => a.offset_q - c.offset_q);
+                b.ins_notes?.sort((a, c) => a.offset_q - c.offset_q);
+            }
+            selectedNotes.clear();
+            updateSelStatus(`✂ Sliced ${sliced} note${sliced > 1 ? "s" : ""}`);
+        }
+        return sliced > 0;
+    };
+
     gridCanvas.oncontextmenu = (e) => e.preventDefault();
+    gridCanvas.onmouseleave = () => {
+        if (!dragState && sliceHoverX != null) {
+            sliceHoverX = null;
+            drawGrid();
+        }
+    };
 
     const handleMouseMove = (e) => {
         const { x, y, q, midi } = getCanvasPos(e);
@@ -955,8 +2168,39 @@ export function openPianoRollModal({
         if (!dragState) {
             const hit = hitTestNote(x, midi);
             if (toolMode === "erase") gridCanvas.style.cursor = hit ? "not-allowed" : "crosshair";
-            else if (hit) gridCanvas.style.cursor = hit.nearEdge ? "ew-resize" : "grab";
-            else gridCanvas.style.cursor = toolMode === "select" ? "cell" : "crosshair";
+            else if (toolMode === "slice") {
+                gridCanvas.style.cursor = hit ? "col-resize" : "crosshair";
+                let nextHoverX = null;
+                if (hit) {
+                    const localCut = Math.round((q - hit.barStartQ) / gridQ) * gridQ;
+                    const endQ = hit.note.offset_q + hit.note.dur_q;
+                    if (localCut - hit.note.offset_q >= gridQ - 1e-6 && endQ - localCut >= gridQ - 1e-6) {
+                        nextHoverX = (hit.barStartQ + localCut) * pxPerQ;
+                    }
+                }
+                if (nextHoverX !== sliceHoverX) {
+                    sliceHoverX = nextHoverX;
+                    drawGrid();
+                }
+            } else {
+                if (sliceHoverX != null) {
+                    sliceHoverX = null;
+                    drawGrid();
+                }
+                if (hit) gridCanvas.style.cursor = hit.nearEdge ? "ew-resize" : "grab";
+                else gridCanvas.style.cursor = toolMode === "select" ? "cell" : "crosshair";
+            }
+            return;
+        }
+
+        if (dragState.mode === "slice") {
+            const absQ = Math.max(0, Math.min(computeBarStarts().totalQ, Math.round(q / gridQ) * gridQ));
+            sliceHoverX = absQ * pxPerQ;
+            if (Math.abs(absQ - dragState.lastAbsQ) > 1e-6) {
+                dragState.lastAbsQ = absQ;
+                sliceAllAtAbsQ(absQ, dragState);
+            }
+            drawGrid();
             return;
         }
 
@@ -965,8 +2209,8 @@ export function openPianoRollModal({
             dragState.curY = y;
             const qMin = Math.min(dragState.startX, x) / pxPerQ;
             const qMax = Math.max(dragState.startX, x) / pxPerQ;
-            const mMax = MAX_MIDI - Math.floor(Math.min(dragState.startY, y) / ROW_H);
-            const mMin = MAX_MIDI - Math.floor(Math.max(dragState.startY, y) / ROW_H);
+            const mMax = MAX_MIDI - Math.floor(Math.min(dragState.startY, y) / rowH);
+            const mMin = MAX_MIDI - Math.floor(Math.max(dragState.startY, y) / rowH);
 
             if (!dragState.additive) selectedNotes.clear();
             else {
@@ -1029,12 +2273,14 @@ export function openPianoRollModal({
         if (!dragState) return;
         const wasMode = dragState.mode;
         dragState = null;
+        if (wasMode === "slice") sliceHoverX = null;
         if (wasMode !== "box") {
             for (const b of bars) {
                 b.vocal_notes?.sort((a, c) => a.offset_q - c.offset_q);
                 b.ins_notes?.sort((a, c) => a.offset_q - c.offset_q);
             }
         }
+        updateHarmonyButtons();
         drawGrid();
     };
 
@@ -1047,15 +2293,36 @@ export function openPianoRollModal({
         const { x, y, q, midi } = getCanvasPos(e);
         const hit = hitTestNote(x, midi);
 
+        if (toolMode === "slice" && e.button === 0) {
+            if (hit) {
+                const localCut = Math.round((q - hit.barStartQ) / gridQ) * gridQ;
+                const oldEnd = hit.note.offset_q + hit.note.dur_q;
+                if (localCut - hit.note.offset_q >= gridQ - 1e-6 && oldEnd - localCut >= gridQ - 1e-6) {
+                    pushUndo();
+                    if (splitNoteAtLocal(hit.barIdx, hit.note, localCut)) {
+                        dragState = { mode: "slice", lastAbsQ: hit.barStartQ + localCut, pushedUndo: true };
+                        sliceHoverX = (hit.barStartQ + localCut) * pxPerQ;
+                        playTone(hit.note.midi, 0.07);
+                        updateSelStatus(`✂ Sliced note at ${midiName(hit.note.midi)} — drag across other notes to slice them too`);
+                        drawGrid();
+                    }
+                } else {
+                    updateSelStatus("✂ Not enough room to slice here — cut at least one grid step from each edge");
+                }
+            }
+            return;
+        }
+
         if (e.button === 2 || toolMode === "erase") {
             if (hit) {
-                pushUndo();
                 if (selectedNotes.has(hit.note) && selectedNotes.size > 1) {
                     deleteSelectedNotes();
                 } else {
+                    pushUndo();
                     const list = getActiveList(bars[hit.barIdx]);
                     list.splice(hit.noteIdx, 1);
                     selectedNotes.delete(hit.note);
+                    updateHarmonyButtons();
                     updateSelStatus();
                     drawGrid();
                 }
@@ -1151,7 +2418,7 @@ export function openPianoRollModal({
     footer.className = "ss2-pr-footer";
 
     const leftFoot = document.createElement("div");
-    leftFoot.style.cssText = "display:flex;align-items:center;gap:10px;";
+    leftFoot.style.cssText = "display:flex;flex-wrap:wrap;align-items:center;gap:10px;flex:1 1 280px;min-width:0;";
     if (hasCustomEdits && onRevert) {
         const revBtn = document.createElement("button");
         revBtn.className = "ss2-pr-btn danger";
@@ -1161,22 +2428,105 @@ export function openPianoRollModal({
             onRevert();
         };
         leftFoot.appendChild(revBtn);
+        revertBtnEl = revBtn;
     }
 
     const selStatusEl = document.createElement("span");
     selStatusEl.style.color = "#94a3b8";
-    const updateSelStatus = () => {
-        selStatusEl.textContent = selectedNotes.size > 0
-            ? `Selected: ${selectedNotes.size} note${selectedNotes.size > 1 ? "s" : ""} (Drag to move · Del to remove · Esc to clear)`
-            : "Click any Bar's Chord badge to detect/pick chords · Shift+Drag or ⬚ Select Box to multi-select";
-        delSelBtn.disabled = selectedNotes.size === 0;
-        deselBtn.disabled = selectedNotes.size === 0;
+    const updateSelStatus = (msg = null) => {
+        if (msg) {
+            selStatusEl.textContent = msg;
+        } else if (selectedNotes.size > 0) {
+            selStatusEl.textContent = `Selected: ${selectedNotes.size} note${selectedNotes.size > 1 ? "s" : ""} (Drag to move · Ctrl+C/X/V · Del to remove · Esc to clear)`;
+        } else {
+            selStatusEl.textContent = "Click any Bar's Chord badge to detect/pick chords · Shift+Drag or ⬚ Select Box to multi-select · Space = Play/Pause";
+        }
+        const noSel = selectedNotes.size === 0;
+        delSelBtn.disabled = noSel;
+        deselBtn.disabled = noSel;
+        copySelBtn.disabled = noSel;
+        cutSelBtn.disabled = noSel;
+        const noClipboard = !(sharedClipboardNotes?.items?.length);
+        pasteBtn.disabled = noClipboard;
+        pastePlaceBtn.disabled = noClipboard;
     };
     leftFoot.appendChild(selStatusEl);
     footer.appendChild(leftFoot);
 
     const rightFoot = document.createElement("div");
-    rightFoot.style.cssText = "display:flex;gap:8px;";
+    rightFoot.style.cssText = "display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin-left:auto;";
+
+    // View group: Horizontal Zoom, Vertical Zoom, Grid
+    const viewGroup = mkGroup("View:", "ss2-pr-group-view", rightFoot);
+
+    const hZoomLbl = document.createElement("span");
+    hZoomLbl.className = "ss2-pr-zoom-lbl";
+    hZoomLbl.textContent = "↔ H-Zoom";
+    viewGroup.appendChild(hZoomLbl);
+    const zoomInp = document.createElement("input");
+    zoomInp.type = "range";
+    zoomInp.className = "ss2-pr-zoom";
+    zoomInp.min = "44";
+    zoomInp.max = "128";
+    zoomInp.value = String(pxPerQ);
+    zoomInp.title = "Horizontal Zoom (time / bars)";
+    zoomInp.oninput = () => {
+        pxPerQ = Number(zoomInp.value);
+        resizeCanvases();
+        rebuildRuler();
+        rulerScroll.scrollLeft = canvasScroll.scrollLeft;
+        drawGrid();
+    };
+    viewGroup.appendChild(zoomInp);
+
+    const vZoomLbl = document.createElement("span");
+    vZoomLbl.className = "ss2-pr-zoom-lbl";
+    vZoomLbl.textContent = "↕ V-Zoom";
+    viewGroup.appendChild(vZoomLbl);
+    const vertZoomInp = document.createElement("input");
+    vertZoomInp.type = "range";
+    vertZoomInp.className = "ss2-pr-zoom";
+    vertZoomInp.min = "9";
+    vertZoomInp.max = "28";
+    vertZoomInp.step = "1";
+    vertZoomInp.value = String(rowH);
+    vertZoomInp.title = "Vertical Zoom (pitch row height)";
+    vertZoomInp.oninput = () => {
+        const nextH = Number(vertZoomInp.value);
+        const oldH = rowH;
+        const centerRow = oldH > 0 ? (canvasScroll.scrollTop + canvasScroll.clientHeight / 2) / oldH : 0;
+        rowH = nextH;
+        resizeCanvases();
+        drawKeys();
+        const maxScroll = Math.max(0, gridCanvas.height - canvasScroll.clientHeight);
+        canvasScroll.scrollTop = Math.min(maxScroll, Math.max(0, centerRow * rowH - canvasScroll.clientHeight / 2));
+        keysScroll.scrollTop = canvasScroll.scrollTop;
+        drawGrid();
+    };
+    viewGroup.appendChild(vertZoomInp);
+
+    const gridSel = document.createElement("select");
+    gridSel.className = "ss2-pr-sel";
+    gridSel.title = "Grid snap size for drawing, moving, resizing and slicing";
+    gridSel.innerHTML = `
+        <option value="1">Grid: 1/4</option>
+        <option value="0.5">Grid: 1/8</option>
+        <option value="0.25" selected>Grid: 1/16</option>
+        <option value="0.125">Grid: 1/32</option>
+    `;
+    gridSel.value = String(gridQ);
+    gridSel.onchange = () => {
+        gridQ = Number(gridSel.value);
+        updateTransportUI();
+        drawGrid();
+    };
+    viewGroup.appendChild(gridSel);
+
+    const emptyRollBtn = document.createElement("button");
+    emptyRollBtn.type = "button";
+    emptyRollBtn.className = "ss2-pr-btn";
+    emptyRollBtn.textContent = "＋ Empty Roll";
+    rightFoot.appendChild(emptyRollBtn);
 
     const cancelBtn = document.createElement("button");
     cancelBtn.className = "ss2-pr-btn";
@@ -1187,24 +2537,131 @@ export function openPianoRollModal({
     const saveBtn = document.createElement("button");
     saveBtn.className = "ss2-pr-btn primary";
     saveBtn.textContent = "✓ Apply to Clip";
-    saveBtn.onclick = () => {
+    saveBtn.onclick = async () => {
+        if (isDraft) {
+            if (typeof onCreateClip !== "function") {
+                updateSelStatus("⚠ Creating a new clip is unavailable in this context");
+                return;
+            }
+            saveBtn.disabled = true;
+            try {
+                await onCreateClip(JSON.parse(JSON.stringify(bars)));
+                closeModal();
+            } catch (err) {
+                console.warn("Create Clip failed:", err);
+                saveBtn.disabled = false;
+                updateSelStatus("⚠ Create Clip failed: " + (err?.message || err));
+            }
+            return;
+        }
         closeModal();
         onSave(bars);
     };
     rightFoot.appendChild(saveBtn);
 
+    const enterEmptyDraft = () => {
+        const dirty = JSON.stringify(bars) !== baselineBarsJson;
+        if (dirty) {
+            const ok = confirm(isDraft
+                ? "This draft has unsaved edits. Open a fresh empty draft and discard them?\n\nCopied notes stay on the clipboard."
+                : "This roll has unsaved edits. Opening an empty draft will discard those unsaved changes.\n\nCopied notes stay on the clipboard. If you want to keep these edits, cancel this prompt and use ✓ Apply to Clip first.");
+            if (!ok) return;
+        }
+        pushUndo();
+        if (isPlaying || isPaused) stopPlayback();
+        bars = bars.map((b) => ({
+            meter_num: b.meter_num || 4,
+            meter_den: b.meter_den || 4,
+            key: b.key || activeKey || "C",
+            bpm: b.bpm || bpm,
+            chords: [],
+            vocal_notes: [],
+            ins_notes: [],
+        }));
+        selectedNotes.clear();
+        sliceHoverX = null;
+        isDraft = true;
+        baselineBarsJson = JSON.stringify(bars);
+        updateDraftUI();
+        refreshTitle();
+        resizeCanvases();
+        rebuildRuler();
+        updateTransportUI();
+        updateHarmonyButtons();
+        updateSelStatus("📄 Empty draft ready — draw notes or use 📌 Paste in Place, then click ＋ Create Clip to add it right after the source clip");
+        drawGrid();
+    };
+    emptyRollBtn.onclick = enterEmptyDraft;
+
+    updateDraftUI = () => {
+        if (saveBtn) {
+            saveBtn.textContent = isDraft ? "＋ Create Clip" : "✓ Apply to Clip";
+            saveBtn.title = isDraft
+                ? "Insert this draft as a new independent clip right after the source clip (timeline undo + preview refresh)"
+                : "Save these edits to the current clip";
+        }
+        if (revertBtnEl) revertBtnEl.style.display = isDraft ? "none" : "";
+        if (emptyRollBtn) {
+            emptyRollBtn.title = isDraft
+                ? "Reset this draft to empty bars (keeps the same bar layout, meters, key and tempo)"
+                : "Open an empty draft with this clip's bar layout/meters/key/tempo (both voices & chords removed). ＋ Create Clip adds it after this clip.";
+        }
+    };
+
     footer.appendChild(rightFoot);
     modal.appendChild(footer);
 
     const handleKeyDown = (e) => {
+        const target = e.target;
+        const isEditable = target && (["INPUT", "TEXTAREA", "SELECT"].includes(target.tagName) || target.isContentEditable);
+
+        // Home / End on the seek bar jumps to start / end explicitly.
+        if (target === seekInp && (e.key === "Home" || e.key === "End")) {
+            e.preventDefault();
+            e.stopPropagation();
+            const { totalQ } = computeBarStarts();
+            if (e.key === "Home") {
+                playheadQ = 0;
+                if (isPlaying) scheduleFrom(0);
+                else { updateTransportUI(); drawGrid(); }
+            } else if (isPlaying) {
+                scheduleFrom(Math.max(0, totalQ - 0.001));
+            } else {
+                playheadQ = totalQ;
+                updateTransportUI();
+                drawGrid();
+            }
+            return;
+        }
+        // Text fields / selects / range inputs keep their normal editing shortcuts.
+        if (isEditable) return;
         if (document.querySelector(".ss2-cp-overlay")) return;
-        if (e.target && ["INPUT", "TEXTAREA", "SELECT"].includes(e.target.tagName)) return;
-        if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "a") {
+
+        // Modal isolation: while this dialog is open its handled shortcuts must not also reach the ComfyUI graph.
+        e.stopPropagation();
+
+        const mod = e.ctrlKey || e.metaKey;
+        const key = e.key.toLowerCase();
+        if (mod && key === "a") {
             e.preventDefault();
             selectAllNotes();
-        } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "z") {
+        } else if (mod && key === "z") {
             e.preventDefault();
-            undoBtn.click();
+            if (e.shiftKey) doRedo();
+            else doUndo();
+        } else if (mod && key === "y") {
+            e.preventDefault();
+            doRedo();
+        } else if (mod && key === "c") {
+            e.preventDefault();
+            copySelectedNotes();
+        } else if (mod && key === "x") {
+            e.preventDefault();
+            cutSelectedNotes();
+        } else if (mod && key === "v") {
+            e.preventDefault();
+            if (e.shiftKey) pasteInPlace();
+            else pasteNotes();
         } else if (e.key === "Delete" || e.key === "Backspace") {
             if (selectedNotes.size > 0) {
                 e.preventDefault();
@@ -1215,8 +2672,7 @@ export function openPianoRollModal({
             else closeModal();
         } else if (e.key === " ") {
             e.preventDefault();
-            if (isPlaying) stopPlayback();
-            else startPlayback();
+            if (!e.repeat) togglePlayPause();
         }
     };
 
@@ -1229,20 +2685,28 @@ export function openPianoRollModal({
         window.removeEventListener("mousemove", handleWindowMove);
         window.removeEventListener("mouseup", finishDrag);
         window.removeEventListener("blur", finishDrag);
-        window.removeEventListener("keydown", handleKeyDown);
+        window.removeEventListener("keydown", handleKeyDown, true);
+        window.removeEventListener("pointerup", onWindowPointerUp);
         overlay.remove();
     };
 
     window.addEventListener("mousemove", handleWindowMove);
     window.addEventListener("mouseup", finishDrag);
     window.addEventListener("blur", finishDrag);
-    window.addEventListener("keydown", handleKeyDown);
+    window.addEventListener("keydown", handleKeyDown, true);
 
     document.body.appendChild(overlay);
+    baselineBarsJson = JSON.stringify(bars);
     updateSelStatus();
+    updateHistoryButtons();
+    updateVoiceUI();
+    updateDraftUI();
+    updateHarmonyButtons();
+    refreshCrossClipChoices();
     resizeCanvases();
     drawKeys();
     rebuildRuler();
+    updateTransportUI();
     drawGrid();
 
     const allNotes = bars.flatMap((b) => [...(b.vocal_notes || []), ...(b.ins_notes || [])]);
@@ -1250,6 +2714,6 @@ export function openPianoRollModal({
         ? Math.round(allNotes.reduce((a, n) => a + n.midi, 0) / allNotes.length)
         : 66;
     const targetRow = MAX_MIDI - avgMidi;
-    canvasScroll.scrollTop = Math.max(0, targetRow * ROW_H - canvasScroll.clientHeight / 2);
+    canvasScroll.scrollTop = Math.max(0, targetRow * rowH - canvasScroll.clientHeight / 2);
     keysScroll.scrollTop = canvasScroll.scrollTop;
 }

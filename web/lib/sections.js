@@ -920,7 +920,9 @@ export function buildSection(secId, idxInOrder, ctx) {
             else infoBar.appendChild(mkPill([["🎤 ", "#f472b6", false], [`${stats.vocal_note_count}v`, "#f472b6", true], [" · 🎹 ", "#94a3b8", false], [`${stats.ins_note_count}i`, "#38bdf8", true]]));
             infoBar.appendChild(mkPill(stats.validation_ok ? "✓ SheetSage2 Valid" : `⚠ ${stats.validation_warnings?.[0] || "Check"}`, stats.validation_ok ? "ok" : "warn"));
         } else {
-            infoBar.appendChild(mkPill("Wire audio_encoder + audio_abc_main (AUDIO), Import MIDI, or use Display ABC from inputs", "warn"));
+            const emptyHint = (Array.isArray(stats.validation_warnings) && stats.validation_warnings[0])
+                || "Wire audio_encoder + audio_abc_main (AUDIO), Import MIDI, or use Display ABC from inputs";
+            infoBar.appendChild(mkPill(emptyHint, "warn"));
         }
         panel.appendChild(infoBar);
         return panel;
@@ -1057,38 +1059,43 @@ export function buildSection(secId, idxInOrder, ctx) {
         poolWrap.className = "ss2-pool";
         const srcEntries = Object.entries(sources);
         if (srcEntries.length === 0) {
-            poolWrap.innerHTML = `<span style="color:#64748b;font-size:10px;">No ABC sections loaded yet. Wire audio_encoder + audio_abc_main (AUDIO from Load Audio), click 📂 Import MIDI, or use 📥 Display ABC from inputs.</span>`;
-        } else {
-            for (const [srcId, srcData] of srcEntries) {
-                for (const sec of (srcData.sections || [])) {
-                    const secCol = getSectionColor(sec.label);
-                    const chip = document.createElement("div");
-                    chip.className = "ss2-pool-chip";
-                    chip.style.borderColor = hexToRgba(secCol, 0.6);
-                    chip.style.borderLeftColor = secCol;
-                    chip.style.background = hexToRgba(secCol, 0.14);
+            const emptyMsg = document.createElement("span");
+            emptyMsg.style.cssText = "color:#64748b;font-size:10px;";
+            emptyMsg.textContent = "No ABC sections loaded yet. Wire audio_encoder + audio_abc_main (AUDIO from Load Audio), click 📂 Import MIDI, use 📥 Display ABC from inputs, or click + Add Blank to start from scratch.";
+            poolWrap.appendChild(emptyMsg);
+        }
+        for (const [srcId, srcData] of srcEntries) {
+            for (const sec of (srcData.sections || [])) {
+                const secCol = getSectionColor(sec.label);
+                const chip = document.createElement("div");
+                chip.className = "ss2-pool-chip";
+                chip.style.borderColor = hexToRgba(secCol, 0.6);
+                chip.style.borderLeftColor = secCol;
+                chip.style.background = hexToRgba(secCol, 0.14);
 
-                    const tag = document.createElement("span");
-                    tag.className = "ss2-src-tag";
-                    tag.textContent = srcId === "main" ? "MAIN" : srcId.replace("append_", "APP");
-                    const info = document.createElement("span");
-                    info.textContent = `% ${sec.label} (${sec.bar_count}b · ${sec.key})`;
-                    const addBtn = mkBtn("+ Add", `Append % ${sec.label} to timeline`, () => {
-                        ctx.pushUndo();
-                        state.timeline.push({
-                            id: `clip_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-                            label: sec.label, selected: false, sel_order: 0,
-                            remix_pct: -1, mirror: false, transpose: 0,
-                            chord_preset: "none", custom_chords: "",
-                            segments: [{ source: srcId, section_idx: sec.section_idx, start_bar: 0, end_bar: sec.bar_count }],
-                        });
-                        ctx.runLivePreview();
-                    }, false, "primary");
-                    chip.append(tag, info, addBtn);
-                    poolWrap.appendChild(chip);
-                }
+                const tag = document.createElement("span");
+                tag.className = "ss2-src-tag";
+                tag.textContent = srcId === "main" ? "MAIN" : srcId.replace("append_", "APP");
+                const info = document.createElement("span");
+                info.textContent = `% ${sec.label} (${sec.bar_count}b · ${sec.key})`;
+                const addBtn = mkBtn("+ Add", `Append % ${sec.label} to timeline`, () => {
+                    ctx.pushUndo();
+                    state.timeline.push({
+                        id: `clip_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+                        label: sec.label, selected: false, sel_order: 0,
+                        remix_pct: -1, mirror: false, transpose: 0,
+                        chord_preset: "none", custom_chords: "",
+                        segments: [{ source: srcId, section_idx: sec.section_idx, start_bar: 0, end_bar: sec.bar_count }],
+                    });
+                    state.timeline_cleared = false;
+                    ctx.runLivePreview();
+                }, false, "primary");
+                chip.append(tag, info, addBtn);
+                poolWrap.appendChild(chip);
             }
+        }
 
+        if (srcEntries.length > 0) {
             const endCol = getSectionColor("outro");
             const endChip = document.createElement("div");
             endChip.className = "ss2-pool-chip";
@@ -1114,6 +1121,22 @@ export function buildSection(secId, idxInOrder, ctx) {
             endChip.append(endTag, endSel, addEndBtn);
             poolWrap.appendChild(endChip);
         }
+
+        // BLANK clip generator — always available (even on a fresh node with no ABC inputs)
+        const blankCol = "#818cf8";
+        const blankChip = document.createElement("div");
+        blankChip.className = "ss2-pool-chip";
+        blankChip.style.borderColor = hexToRgba(blankCol, 0.65);
+        blankChip.style.borderLeftColor = blankCol;
+        blankChip.style.background = hexToRgba(blankCol, 0.16);
+        const blankTag = document.createElement("span");
+        blankTag.className = "ss2-src-tag";
+        blankTag.textContent = "BLANK";
+        const blankInfo = document.createElement("span");
+        blankInfo.textContent = "Empty editable clip (8 bars · draw notes in Piano Roll)";
+        const addBlankBtn = mkBtn("+ Add Blank", "Append an empty editable BLANK clip to the DAW Timeline — open its Piano Roll to start drawing notes and chords", () => ctx.addBlankClip(), false, "primary");
+        blankChip.append(blankTag, blankInfo, addBlankBtn);
+        poolWrap.appendChild(blankChip);
         poolBox.appendChild(poolWrap);
         inner.appendChild(poolBox);
 
@@ -1160,7 +1183,12 @@ export function buildSection(secId, idxInOrder, ctx) {
                 enableAutoSelect: ctx.enableAutoSelect,
                 onToggleSelect: (checked) => ctx.toggleClipSelect(clip, checked),
                 onChangeLabel: (val) => { ctx.pushUndo(); clip.label = val; ctx.runLivePreview(); },
-                onDelete: () => { ctx.pushUndo(); state.timeline.splice(idx, 1); ctx.runLivePreview(); },
+                onDelete: () => {
+                    ctx.pushUndo();
+                    state.timeline.splice(idx, 1);
+                    if (state.timeline.length === 0) state.timeline_cleared = true;
+                    ctx.runLivePreview();
+                },
                 onOpenPianoRoll: () => ctx.openClipPianoRoll(clip, idx),
                 onChangePreset: (val) => { ctx.pushUndo(); clip.chord_preset = val; ctx.runLivePreview(); },
                 onChangeCustomChords: (val) => { ctx.pushUndo(); ctx.setLastFocusTarget({ clipId: clip.id, field: "custom_chords" }); clip.custom_chords = val; ctx.runLivePreview(); },

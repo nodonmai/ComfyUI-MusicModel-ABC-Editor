@@ -501,6 +501,49 @@ def _build_default_timeline(
     return timeline
 
 
+def _timeline_has_custom_bars(timeline: Any) -> bool:
+    if not isinstance(timeline, list):
+        return False
+    return any(
+        isinstance(clip, dict)
+        and isinstance(clip.get("custom_bars"), list)
+        and len(clip.get("custom_bars") or []) > 0
+        for clip in timeline
+    )
+
+
+def _fallback_score_from_timeline(editor_state: Dict[str, Any]) -> ParsedScore:
+    """Fallback musical settings (key/meter/bpm) when the DAW has blank/custom-bar clips but no ABC sources."""
+    timeline = editor_state.get("timeline") if isinstance(editor_state, dict) else None
+    if isinstance(timeline, list):
+        for clip in timeline:
+            if not isinstance(clip, dict):
+                continue
+            custom_bars = clip.get("custom_bars")
+            if isinstance(custom_bars, list) and custom_bars and isinstance(custom_bars[0], dict):
+                b0 = custom_bars[0]
+                try:
+                    bpm = max(20, min(360, int(b0.get("bpm") or 120)))
+                except (TypeError, ValueError):
+                    bpm = 120
+                try:
+                    m_num = max(1, int(b0.get("meter_num") or 4))
+                    m_den = max(1, int(b0.get("meter_den") or 4))
+                except (TypeError, ValueError):
+                    m_num, m_den = 4, 4
+                key = normalize_key_name(str(b0.get("key") or "C"))
+                return ParsedScore(
+                    tune_index=1,
+                    title="",
+                    meter_num=m_num,
+                    meter_den=m_den,
+                    unit_denom=32,
+                    bpm=bpm,
+                    key=key,
+                )
+    return ParsedScore(tune_index=1, title="", meter_num=4, meter_den=4, unit_denom=32, bpm=120, key="C")
+
+
 def _extract_clip_segments(clip: Dict[str, Any]) -> List[Dict[str, Any]]:
     if isinstance(clip.get("segments"), list) and clip["segments"]:
         return clip["segments"]
@@ -619,6 +662,7 @@ def process_abc_arrangement(
     target_duration: Optional[str] = None,
     transcription_mode: str = "melody",
     audio_hashes: Optional[Dict[str, str]] = None,
+    for_execution: bool = False,
 ) -> Tuple[str, Dict[str, Any], List[Section], int, str, str]:
     parsed_sources: Dict[str, ParsedScore] = {}
     sources_ui: Dict[str, Any] = {}
@@ -648,7 +692,11 @@ def process_abc_arrangement(
     )
     mode_norm = "full" if str(transcription_mode).strip().lower() == "full" else "melody"
 
-    if not parsed_sources:
+    raw_timeline = editor_state.get("timeline")
+    timeline_cleared = bool(editor_state.get("timeline_cleared", False))
+    has_custom_timeline = _timeline_has_custom_bars(raw_timeline)
+
+    if not parsed_sources and not has_custom_timeline:
         empty_abc = ""
         payload = {
             "sources": {},
@@ -684,7 +732,9 @@ def process_abc_arrangement(
         }
         return empty_abc, payload, [], _resolve_effective_bpm(header, 120), "", ""
 
-    main_score = parsed_sources.get("main") or next(iter(parsed_sources.values()))
+    main_score = parsed_sources.get("main") or next(iter(parsed_sources.values()), None)
+    if main_score is None:
+        main_score = _fallback_score_from_timeline(editor_state)
     orig_main_duration = compute_sections_duration(main_score.sections, main_score.bpm)
     sources_sig = _compute_sources_signature(parsed_sources, eff_audio_hashes)
     prev_sig = str(editor_state.get("sources_sig") or "")
@@ -692,16 +742,71 @@ def process_abc_arrangement(
 
     bucket = build_song_bucket(list(parsed_sources.values()))
 
-    raw_timeline = editor_state.get("timeline")
     auto_append = bool(header.get("auto_append_connected", True))
+    raw_blank_clips = (
+        [copy.deepcopy(c) for c in raw_timeline if isinstance(c, dict) and c.get("is_blank")]
+        if isinstance(raw_timeline, list) else []
+    )
+    auto_sig_reset = bool(auto_reset and prev_sig and prev_sig != sources_sig)
     if (
         not isinstance(raw_timeline, list)
-        or len(raw_timeline) == 0
-        or (auto_reset and prev_sig and prev_sig != sources_sig)
+        or (len(raw_timeline) == 0 and not timeline_cleared)
+        or auto_sig_reset
     ):
+        # Inputs take priority: (re)populate from audio_abc_* sources, but keep any
+        # user BLANK-origin clips (including custom-edited blanks) first.
         timeline = _build_default_timeline(parsed_sources, auto_append)
+        if raw_blank_clips and not timeline_cleared:
+            timeline = raw_blank_clips + timeline
     else:
         timeline = copy.deepcopy(raw_timeline)
+        if for_execution and raw_blank_clips:
+            other_clips = [c for c in timeline if not (isinstance(c, dict) and c.get("is_blank"))]
+            if other_clips:
+                # On execution, blank-origin clips stay first, followed by the remaining clips (audio-populated ones etc.).
+                timeline = raw_blank_clips + other_clips
+            elif parsed_sources:
+                # Only blank clips exist so far: append clips populated from the audio_abc_* inputs.
+                timeline = raw_blank_clips + _build_default_timeline(parsed_sources, auto_append)
+            else:
+                timeline = raw_blank_clips
+
+    # Deliberately deleted/emptied DAW Timeline: do not re-populate it, output an empty arrangement.
+    if timeline_cleared and not timeline:
+        eff_bpm_empty = _resolve_effective_bpm(header, main_score.bpm)
+        payload = {
+            "sources": sources_ui,
+            "sources_sig": sources_sig,
+            "audio_hashes": eff_audio_hashes,
+            "timeline": [],
+            "clip_previews": [],
+            "header": header,
+            "user_presets": user_presets,
+            "output_abc": "",
+            "inst_lyrics": "",
+            "stats": {
+                "total_bars": 0,
+                "duration_sec": 0.0,
+                "orig_duration_sec": orig_main_duration,
+                "daw_base_duration_sec": 0.0,
+                "target_duration_sec": 0.0,
+                "length_mode_active": False,
+                "vocal_note_count": 0,
+                "ins_note_count": 0,
+                "effective_bpm": eff_bpm_empty,
+                "effective_meter": f"{main_score.meter_num}/{main_score.meter_den}",
+                "effective_key": main_score.key,
+                "effective_unit_denom": main_score.unit_denom,
+                "transcription_mode": mode_norm,
+                "cache_count": get_abc_cache_count(editor_state.get("cache_mode")),
+                "validation_ok": True,
+                "validation_warnings": [
+                    "DAW Timeline is empty — add a clip, add a blank clip, or click Reset Timeline."
+                ],
+            },
+            "playback": {"duration_sec": 0.0, "notes": [], "chords": [], "section_spans": []},
+        }
+        return "", payload, [], eff_bpm_empty, str(header.get("title", "")).strip() or main_score.title, ""
 
     conform_keys = bool(header.get("conform_append_keys", True))
     base_key = main_score.key
@@ -729,7 +834,7 @@ def process_abc_arrangement(
         label = str(clip.get("label") or "section").strip().lower()
         assembled_sections.append(Section(label=label, measures=clip_measures))
 
-    if not assembled_sections:
+    if not assembled_sections and not timeline_cleared:
         timeline = _build_default_timeline(parsed_sources, auto_append)
         valid_timeline = timeline
         for src_id in (SOURCE_ORDER if auto_append else ("main",)):
@@ -1308,6 +1413,17 @@ if HAS_COMFY_SERVER:
         global_remix_pct = _extract_body_remix_pct(body, editor_state)
         remix_mode = _extract_body_remix_mode(body, editor_state)
 
+        header = _default_header()
+        if isinstance(editor_state.get("header"), dict):
+            header.update(editor_state["header"])
+
+        timeline = editor_state.get("timeline") or []
+        if clip_idx < 0 or clip_idx >= len(timeline):
+            return web.json_response({"bars": [], "bpm": 120, "key": "C"})
+
+        clip = timeline[clip_idx]
+        clip_has_custom_bars = isinstance(clip, dict) and isinstance(clip.get("custom_bars"), list) and len(clip.get("custom_bars") or []) > 0
+
         parsed_sources: Dict[str, ParsedScore] = {}
         for src_id in SOURCE_ORDER:
             raw_txt = (abc_inputs.get(src_id) or "").strip()
@@ -1316,19 +1432,12 @@ if HAS_COMFY_SERVER:
                 if sc.sections:
                     parsed_sources[src_id] = sc
 
-        if not parsed_sources:
+        if not parsed_sources and not clip_has_custom_bars:
             return web.json_response({"bars": [], "bpm": 120, "key": "C"})
 
-        main_score = parsed_sources.get("main") or next(iter(parsed_sources.values()))
-        header = _default_header()
-        if isinstance(editor_state.get("header"), dict):
-            header.update(editor_state["header"])
-
-        timeline = editor_state.get("timeline") or []
-        if clip_idx < 0 or clip_idx >= len(timeline):
-            return web.json_response({"bars": [], "bpm": main_score.bpm, "key": main_score.key})
-
-        clip = timeline[clip_idx]
+        main_score = parsed_sources.get("main") or next(iter(parsed_sources.values()), None)
+        if main_score is None:
+            main_score = _fallback_score_from_timeline(editor_state)
         bucket = build_song_bucket(list(parsed_sources.values()))
         measures = _resolve_clip_measures(
             clip=clip,
@@ -1500,7 +1609,9 @@ class SheetSage2ABCEditor:
             target_duration=None,
             transcription_mode=transcription_mode,
             audio_hashes=audio_hashes,
+            for_execution=True,
         )
+        payload["execution_sync"] = True
 
         out_duration_f = float(payload["stats"]["duration_sec"])
         out_duration_i = int(math.ceil(out_duration_f))
