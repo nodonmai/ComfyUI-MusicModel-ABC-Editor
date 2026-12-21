@@ -38,8 +38,9 @@ Deepseek V4.1 Flash 1214 for more tweaks and UI polishing.
 
 SheetSage2 team for ABC notation nodes.
 
-Noire for Piano Roll and DAW suggestions.
 ComfyUI for native implementation of SheetSage2.
+
+Noire for Piano Roll and DAW suggestions.
 
 # Pending
 Write better README.
