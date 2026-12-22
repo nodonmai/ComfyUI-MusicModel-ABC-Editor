@@ -94,12 +94,16 @@ export function injectStylesOnce() {
         .ss2-panel-seed        { border-left-color: #eab308; }
         .ss2-panel-abcctrl     { border-left-color: #6366f1; }
         .ss2-panel-instrlock   { border-left-color: #10b981; }
+        .ss2-panel-notemerge   { border-left-color: #f97316; }
         .ss2-panel-remix       { border-left-color: #d946ef; }
         .ss2-panel-infolen     { border-left-color: #f59e0b; }
         .ss2-panel-params      { border-left-color: #a855f7; }
         .ss2-panel-dawctrl     { border-left-color: #10b981; }
         .ss2-panel-timeline    { border-left-color: #0ea5e9; }
         .ss2-panel-output      { border-left-color: #14b8a6; }
+        .ss2-panel-inst-abc    { border-left-color: #38bdf8; }
+        .ss2-panel-chords-abc  { border-left-color: #f59e0b; }
+        .ss2-panel-vocal-abc   { border-left-color: #f472b6; }
         .ss2-panel-lyrics      { border-left-color: #ec4899; }
         .ss2-panel-manual      { border-left-color: #f59e0b; }
         .ss2-panel-cache       { border-left-color: #14b8a6; }
@@ -121,12 +125,16 @@ export function injectStylesOnce() {
         .ss2-panel-hdr-seed        { color: #fde047; }
         .ss2-panel-hdr-abcctrl     { color: #818cf8; }
         .ss2-panel-hdr-instrlock   { color: #34d399; }
+        .ss2-panel-hdr-notemerge   { color: #fb923c; }
         .ss2-panel-hdr-remix       { color: #e879f9; }
         .ss2-panel-hdr-infolen     { color: #fbbf24; }
         .ss2-panel-hdr-params      { color: #c084fc; }
         .ss2-panel-hdr-dawctrl     { color: #34d399; }
         .ss2-panel-hdr-timeline    { color: #38bdf8; }
         .ss2-panel-hdr-output      { color: #2dd4bf; }
+        .ss2-panel-hdr-inst-abc    { color: #38bdf8; }
+        .ss2-panel-hdr-chords-abc  { color: #fbbf24; }
+        .ss2-panel-hdr-vocal-abc   { color: #f472b6; }
         .ss2-panel-hdr-lyrics      { color: #f472b6; }
         .ss2-panel-hdr-manual      { color: #fbbf24; }
         .ss2-panel-hdr-cache       { color: #2dd4bf; }
@@ -344,6 +352,12 @@ export function injectStylesOnce() {
         .ss2-btn.accent:hover { background: #5b21b6; }
         .ss2-btn.inst-on { background: #059669; border-color: #10b981; color: #fff; font-weight: 600; }
         .ss2-btn.inst-on:hover { background: #047857; }
+        .ss2-btn.inst-only-on { background: #0284c7; border-color: #38bdf8; color: #fff; font-weight: 600; box-shadow: 0 0 0 1px rgba(56, 189, 248, 0.45); }
+        .ss2-btn.inst-only-on:hover { background: #0369a1; }
+        .ss2-btn.chords-only-on { background: #d97706; border-color: #fbbf24; color: #fff; font-weight: 600; box-shadow: 0 0 0 1px rgba(251, 191, 36, 0.45); }
+        .ss2-btn.chords-only-on:hover { background: #b45309; }
+        .ss2-btn.vocal-only-on { background: #db2777; border-color: #f472b6; color: #fff; font-weight: 600; box-shadow: 0 0 0 1px rgba(244, 114, 182, 0.45); }
+        .ss2-btn.vocal-only-on:hover { background: #be185d; }
         .ss2-instrlock-group-body {
             display: flex;
             align-items: flex-end;
@@ -354,9 +368,38 @@ export function injectStylesOnce() {
             flex: 1 1 420px;
             min-width: 0;
         }
+        .ss2-instrlock-buttons {
+            display: flex;
+            flex-wrap: nowrap;
+            align-items: center;
+            gap: 4px 6px;
+            margin-top: 2px;
+        }
+        .ss2-instrlock-parse-row {
+            margin-bottom: 4px;
+        }
+        .ss2-instrlock-lyrics-field .ss2-btn {
+            width: 100%;
+            justify-content: center;
+            white-space: nowrap;
+        }
         .ss2-instrlock-lyrics-btn {
             flex-shrink: 0;
-            margin-bottom: 1px;
+            white-space: nowrap;
+        }
+        .ss2-notemerge-row {
+            display: flex;
+            flex-wrap: wrap;
+            align-items: center;
+            gap: 4px 6px;
+            padding: 2px 0;
+        }
+        .ss2-notemerge-row-lbl {
+            color: #fed7aa;
+            font-weight: 700;
+            font-size: 10px;
+            white-space: nowrap;
+            margin-right: 2px;
         }
         .ss2-instrlock-note {
             margin-top: 5px;
@@ -367,6 +410,21 @@ export function injectStylesOnce() {
             color: #86efac;
             font-size: 9.5px;
             line-height: 1.35;
+        }
+        .ss2-instrlock-note.vocal-on {
+            background: #2a1220;
+            border-color: #9d174d;
+            color: #f9a8d4;
+        }
+        .ss2-instrlock-note.chords-on {
+            background: #2a2110;
+            border-color: #92400e;
+            color: #fcd34d;
+        }
+        .ss2-instrlock-note.merge-on {
+            background: #2a1a0c;
+            border-color: #c2410c;
+            color: #fdba74;
         }
         .ss2-btn.playing { background: #dc2626; border-color: #ef4444; color: #fff; }
         .ss2-btn.tiny { padding: 1px 5px; font-size: 10px; }

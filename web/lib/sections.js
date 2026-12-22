@@ -3,6 +3,7 @@ import { renderDawClipCard } from "./daw_clip.js";
 import {
     MULTIPLIER_OPTIONS,
     renderInstrumentalLockPanel,
+    renderNoteMergingPanel,
     renderParamsPanel,
 } from "./params_panel.js";
 import {
@@ -21,9 +22,10 @@ import {
 export const DEFAULT_SECTION_ORDER = [
     "abc_controls",
     "instrumental_lock",
-    "params",
+    "note_merging",
     "remix_controls",
     "info_and_length",
+    "params",
     "daw_controls",
     "daw_timeline",
 ];
@@ -36,6 +38,7 @@ export function defaultLayout() {
         open: {
             abc_controls: true,
             instrumental_lock: false,
+            note_merging: false,
             params: false,
             remix_controls: true,
             info_and_length: true,
@@ -46,6 +49,16 @@ export function defaultLayout() {
     };
 }
 
+const LEGACY_DEFAULT_SECTION_ORDER = [
+    "abc_controls",
+    "instrumental_lock",
+    "params",
+    "remix_controls",
+    "info_and_length",
+    "daw_controls",
+    "daw_timeline",
+];
+
 export function normalizeLayout(raw) {
     const def = defaultLayout();
     const out = {
@@ -53,11 +66,17 @@ export function normalizeLayout(raw) {
         open: { ...def.open },
         selected: { ...def.selected },
     };
+    let rawOrder = null;
     if (raw && typeof raw === "object") {
         if (Array.isArray(raw.order)) {
-            for (const id of raw.order) {
-                if (DEFAULT_SECTION_ORDER.includes(id) && !out.order.includes(id)) {
-                    out.order.push(id);
+            rawOrder = raw.order.filter((id) => DEFAULT_SECTION_ORDER.includes(id));
+            // Migrate the previous default order to the new default (with Note Merging & moved Appends Rules).
+            if (rawOrder.length === LEGACY_DEFAULT_SECTION_ORDER.length
+                && rawOrder.every((id, i) => id === LEGACY_DEFAULT_SECTION_ORDER[i])) {
+                out.order = [...DEFAULT_SECTION_ORDER];
+            } else {
+                for (const id of rawOrder) {
+                    if (!out.order.includes(id)) out.order.push(id);
                 }
             }
         }
@@ -71,6 +90,10 @@ export function normalizeLayout(raw) {
                 if (typeof raw.selected[id] === "boolean") out.selected[id] = raw.selected[id];
             }
         }
+    }
+    if (!out.order.includes("note_merging")) {
+        const remixIdx = out.order.indexOf("remix_controls");
+        if (remixIdx >= 0) out.order.splice(remixIdx, 0, "note_merging");
     }
     for (const id of DEFAULT_SECTION_ORDER) {
         if (!out.order.includes(id)) out.order.push(id);
@@ -317,28 +340,50 @@ export function buildSection(secId, idxInOrder, ctx) {
         return panel;
     }
 
-    // 2a) ABC Instrumental Lock (draggable collapsible section with title-bar ON/OFF toggle)
+    // 2a) ABC Inst./Chords/Vocal Lock (parse combo + pure-only quick presets)
     if (secId === "instrumental_lock") {
         return renderInstrumentalLockPanel({
             state,
             showPanel: isOpen,
-            isLocked: Boolean(ctx.instLockOn),
+            parseCombo: String(state.header?.parse_combo || "all"),
+            noteMergeActive: Boolean(ctx.noteMergeActive),
             showLyricsDrawer: Boolean(ctx.showLyricsDrawer),
+            showInstAbcDrawer: Boolean(ctx.showInstAbcDrawer),
+            showChordsAbcDrawer: Boolean(ctx.showChordsAbcDrawer),
+            showVocalAbcDrawer: Boolean(ctx.showVocalAbcDrawer),
             onToggleLyricsDrawer: () => ctx.toggleLyricsDrawer?.(),
+            onToggleInstAbcDrawer: () => ctx.toggleInstAbcDrawer?.(),
+            onToggleChordsAbcDrawer: () => ctx.toggleChordsAbcDrawer?.(),
+            onToggleVocalAbcDrawer: () => ctx.toggleVocalAbcDrawer?.(),
             enableAutoSelect: ctx.enableAutoSelect,
             headerExtras: makeSectionExtras(secId, idxInOrder, ctx),
             setupDrag: (pEl, hEl) => setupSectionDrag(pEl, hEl, secId, ctx),
             onToggleShow: () => ctx.toggleSectionOpen(secId),
-            onToggleLock: () => {
+            onSetParseCombo: (value) => {
+                const next = String(value || "all");
+                if (String(state.header?.parse_combo || "all") === next) return;
                 ctx.pushUndo();
-                state.header.inst_lock = !state.header.inst_lock;
+                state.header.parse_combo = next;
                 ctx.runLivePreview();
             },
             onParamChange: (applyFn) => { ctx.pushUndo(); applyFn(); ctx.runLivePreview(); },
         });
     }
 
-    // 2b) Global Seed for Remix %s (permanently fixed panel, between Global and Panel Controls)
+    // 2b) Note Merging (main abc only, exclusive override over Parse Mode/Voice Mode)
+    if (secId === "note_merging") {
+        return renderNoteMergingPanel({
+            state,
+            showPanel: isOpen,
+            onToggleShow: () => ctx.toggleSectionOpen(secId),
+            onParamChange: (applyFn) => { ctx.pushUndo(); applyFn(); ctx.runLivePreview(); },
+            enableAutoSelect: ctx.enableAutoSelect,
+            headerExtras: makeSectionExtras(secId, idxInOrder, ctx),
+            setupDrag: (pEl, hEl) => setupSectionDrag(pEl, hEl, secId, ctx),
+        });
+    }
+
+    // 2c) Global Seed for Remix %s (permanently fixed panel, between Global and Panel Controls)
     if (secId === "seed_controls") {
         const seedTooltip = "Global seed for remixing — affects the Global Remix % slider and the individual Remix % sliders in the DAW cards. Same seed + same settings = same remix; changing the seed changes which remixed bars/chords/notes are selected.";
         const panel = document.createElement("div");

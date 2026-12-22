@@ -1165,6 +1165,16 @@ def apply_voice_mode(measures: List[Measure], voice_mode: str) -> Tuple[List[Mea
     elif voice_mode == "ins_only":
         for m in out:
             m.vocal_notes = []
+    elif voice_mode == "ins_only_no_chords":
+        emit_chords = False
+        for m in out:
+            m.vocal_notes = []
+            m.chords = []
+    elif voice_mode == "vocal_only_no_chords":
+        emit_chords = False
+        for m in out:
+            m.ins_notes = []
+            m.chords = []
     elif voice_mode == "spoken_word":
         for m in out:
             m.vocal_notes = []

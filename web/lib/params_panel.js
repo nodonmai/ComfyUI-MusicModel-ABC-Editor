@@ -25,34 +25,72 @@ const VOICE_MODE_OPTIONS = [
     ["inst_fill_rests", "Inst. Fill Rests (Keep Ins + Fill from Vocal)"],
     ["inst_takeover_no_chords", "Inst. Takeover — No Chords (YuE2 melody)"],
     ["ins_only", "Ins Only + Chords (Mute Vocal)"],
+    ["ins_only_no_chords", "Ins Only, No Chords (Mute Vocal & Chords)"],
     ["melody_only", "Melody Only (Both Voices, No Chords)"],
     ["vocal_only", "Vocal Only + Chords (Mute Ins)"],
+    ["vocal_only_no_chords", "Vocal Only, No Chords (Mute Ins & Chords)"],
     ["spoken_word", "Chords Only (Spoken Word)"],
 ];
 
-const INSTRUMENTAL_VOICE_MODES = new Set([
-    "inst_takeover",
-    "inst_fill_rests",
-    "inst_takeover_no_chords",
-    "ins_only",
-    "spoken_word",
-]);
+const PARSE_COMBO_BUTTONS = [
+    { value: "all", label: "🎸🎼🎤 All", color: "#a855f7", tip: "Standard: Instrumental + Chords + Vocal (V: Voice Mode applies)" },
+    { value: "ins+chords", label: "🎸🎼 Ins + Chords", color: "#22d3ee", tip: "Instrumental notes + chord symbols (all vocals removed)" },
+    { value: "ins+vocal", label: "🎸🎤 Ins + Vocal", color: "#818cf8", tip: "Instrumental + Vocal melody notes (all chords removed)" },
+    { value: "chords+vocal", label: "🎼🎤 Chords + Vocal", color: "#f59e0b", tip: "Chord symbols + Vocal melody notes (all instrumental notes removed)" },
+];
 
-const INSTRUMENTAL_LOCK_TOOLTIP = "Anti-Vocal Instrumental Mode: moves Vocal melody into V: Ins, replaces V: Vocal with explicit z rests, neutralizes % verse/chorus tags, and outputs synced [instrumental] tags!";
+const PARSE_ONLY_LABELS = {
+    ins: "🎸 Ins Only",
+    chords: "🎼 Chords Only",
+    vocal: "🎤 Vocal Only",
+};
+
+const PARSE_TO_VOICE_MODE = {
+    "ins+chords": "ins_only",
+    "ins+vocal": "melody_only",
+    "chords+vocal": "vocal_only",
+    "ins": "ins_only_no_chords",
+    "chords": "spoken_word",
+    "vocal": "vocal_only_no_chords",
+};
+
+const PARSE_ONLY_TOOLTIP = {
+    ins: "Instrumental Only: completely removes all chords and all vocal notes (non-destructive — DAW notes stay intact). Lights cyan when active.",
+    chords: "Chords Only: completely removes all instrumental and vocal notes, keeping only chord symbols. Lights amber when active.",
+    vocal: "Vocal Only: completely removes all instrumental notes and chords, keeping only vocal melody notes. Lights pink when active.",
+};
+
+function parseComboHas(combo, part) {
+    if (combo === "all") return true;
+    if (combo === part) return true;
+    return String(combo || "").split("+").includes(part);
+}
 
 export function renderInstrumentalLockPanel({
     state,
     showPanel,
-    isLocked,
+    parseCombo = "all",
+    noteMergeActive = false,
     showLyricsDrawer = false,
+    showInstAbcDrawer = false,
+    showChordsAbcDrawer = false,
+    showVocalAbcDrawer = false,
     onToggleLyricsDrawer = null,
+    onToggleInstAbcDrawer = null,
+    onToggleChordsAbcDrawer = null,
+    onToggleVocalAbcDrawer = null,
     onToggleShow,
-    onToggleLock,
+    onSetParseCombo = null,
     onParamChange,
     enableAutoSelect,
     headerExtras = null,
     setupDrag = null,
 }) {
+    const combo = String(parseCombo || "all");
+    const isCustomCombo = combo !== "all";
+    const hasVocal = parseComboHas(combo, "vocal");
+    const hasChords = parseComboHas(combo, "chords");
+
     const panel = document.createElement("div");
     panel.className = "ss2-panel ss2-panel-instrlock";
     const hdr = document.createElement("div");
@@ -62,22 +100,32 @@ export function renderInstrumentalLockPanel({
     hdrLeft.className = "ss2-hdr-left";
     if (headerExtras?.gripEl) hdrLeft.appendChild(headerExtras.gripEl);
     const titleSpan = document.createElement("span");
-    titleSpan.textContent = "🛡 ABC Instrumental Lock";
+    titleSpan.textContent = "🛡 ABC Inst./Chords/Vocal Lock";
     hdrLeft.appendChild(titleSpan);
     hdr.appendChild(hdrLeft);
 
     const hdrRight = document.createElement("div");
     hdrRight.className = "ss2-hdr-right";
 
-    const lockBtn = document.createElement("button");
-    lockBtn.className = `ss2-btn tiny${isLocked ? " inst-on" : ""}`;
-    lockBtn.textContent = isLocked ? "🛡 Instrumental Lock: ON" : "🛡 Instrumental Lock: OFF";
-    lockBtn.title = INSTRUMENTAL_LOCK_TOOLTIP;
-    lockBtn.onclick = (e) => {
-        e.stopPropagation();
-        onToggleLock();
+    const mkLockBtn = (label, value, active, activeCls) => {
+        const b = document.createElement("button");
+        b.className = `ss2-btn tiny${active ? ` ${activeCls}` : ""}`;
+        b.textContent = label;
+        b.title = noteMergeActive
+            ? "Note Merging is active — turn Note Merging Off to use this quick preset."
+            : `${PARSE_ONLY_TOOLTIP[value]}${active ? " Click to turn OFF (restore All)." : " Click to activate this pure-only preset."}`;
+        b.disabled = Boolean(noteMergeActive);
+        b.onclick = (e) => {
+            e.stopPropagation();
+            onSetParseCombo?.(active ? "all" : value);
+        };
+        return b;
     };
-    hdrRight.appendChild(lockBtn);
+
+    const insOnlyBtn = mkLockBtn("🎸 Instrumental Only", "ins", combo === "ins", "inst-only-on");
+    const chordsOnlyBtn = mkLockBtn("🎼 Chords Only", "chords", combo === "chords", "chords-only-on");
+    const vocalOnlyBtn = mkLockBtn("🎤 Vocal Only", "vocal", combo === "vocal", "vocal-only-on");
+    hdrRight.append(insOnlyBtn, chordsOnlyBtn, vocalOnlyBtn);
 
     if (headerExtras?.toolsEl) hdrRight.appendChild(headerExtras.toolsEl);
 
@@ -92,6 +140,44 @@ export function renderInstrumentalLockPanel({
 
     if (!showPanel) return panel;
 
+    // Parse Mode combo buttons (Remix-Mode style) — all possible component combinations
+    // for the main abc output; overrides the title-bar pure-only quick presets.
+    const parseRow = document.createElement("div");
+    parseRow.className = "ss2-subrow ss2-instrlock-parse-row";
+    const parseTip = "Parse Mode: choose which of Instrumental notes, Chords, and Vocal notes are included in the main abc output (non-destructive). Selecting a combo overrides the title-bar Instrumental/Chords/Vocal Only quick presets; the separate stem outputs always stay pure (instrumental_abc, chords_abc, vocal_abc).";
+    parseRow.title = parseTip;
+    const parseLbl = document.createElement("span");
+    parseLbl.style.cssText = "color:#e2e8f0;font-weight:600;margin-right:2px;white-space:nowrap;";
+    parseLbl.textContent = "🎚 Parse Mode:";
+    parseLbl.title = parseTip;
+    parseRow.appendChild(parseLbl);
+    for (const pc of PARSE_COMBO_BUTTONS) {
+        const isActive = combo === pc.value;
+        const pb = document.createElement("button");
+        pb.type = "button";
+        pb.className = "ss2-mode-btn";
+        pb.textContent = `${isActive ? "●" : "○"} ${pc.label}`;
+        pb.title = noteMergeActive
+            ? "Note Merging is active — turn Note Merging Off to use Parse Mode."
+            : `${pc.tip}${isActive ? " (ACTIVE)" : ""}`;
+        pb.disabled = Boolean(noteMergeActive);
+        if (isActive) {
+            pb.style.background = hexToRgba(pc.color, 0.28);
+            pb.style.borderColor = pc.color;
+            pb.style.color = "#ffffff";
+            pb.style.boxShadow = `0 0 0 1px ${hexToRgba(pc.color, 0.55)}`;
+        } else {
+            pb.style.borderColor = hexToRgba(pc.color, 0.35);
+            pb.style.color = hexToRgba(pc.color, 0.85);
+        }
+        pb.onclick = (e) => {
+            e.stopPropagation();
+            if (!isActive) onSetParseCombo?.(pc.value);
+        };
+        parseRow.appendChild(pb);
+    }
+    panel.appendChild(parseRow);
+
     const groupsWrap = document.createElement("div");
     groupsWrap.className = "ss2-param-groups";
 
@@ -102,7 +188,7 @@ export function renderInstrumentalLockPanel({
     const ttl = document.createElement("div");
     ttl.className = "ss2-param-group-title";
     ttl.style.color = "#10b981";
-    ttl.textContent = "Voices & Anti-Vocal Guard";
+    ttl.textContent = "Voices & Isolation Guard";
     grp.appendChild(ttl);
     const groupBody = document.createElement("div");
     groupBody.className = "ss2-instrlock-group-body";
@@ -150,23 +236,31 @@ export function renderInstrumentalLockPanel({
 
     const h = state.header;
     const rawVm = String(h.voice_mode || "both");
-    const effVm = isLocked
-        ? (INSTRUMENTAL_VOICE_MODES.has(rawVm) ? rawVm : "inst_takeover")
-        : rawVm;
-    const voiceOpts = isLocked
-        ? VOICE_MODE_OPTIONS.filter(([v]) => INSTRUMENTAL_VOICE_MODES.has(v))
-        : VOICE_MODE_OPTIONS;
+    const mappedVm = isCustomCombo ? (PARSE_TO_VOICE_MODE[combo] || rawVm) : rawVm;
+
+    // Voice Mode is locked to the dropdown option equivalent of the selected Parse Mode
+    // for any non-All combo; in All (Standard) mode the raw user choice is used/editable.
+    let voiceExtra = {};
+    let voiceHelp = "Choose how V: Vocal & V: Ins are emitted. 'Inst. Takeover' moves Vocal melody into Ins and mutes V: Vocal.";
+    if (noteMergeActive) {
+        voiceExtra = { disabled: true, title: "Note Merging is active — Voice Mode is overridden for main abc." };
+        voiceHelp = "Note Merging is active and overrides Voice Mode / Parse Mode for main abc. Turn Note Merging Off in the Note Merging panel to use these controls.";
+    } else if (isCustomCombo) {
+        voiceExtra = { disabled: true, title: "Locked to the Voice Mode equivalent of the selected Parse Mode (Raw override only applies in All/Standard parse mode)." };
+        voiceHelp = "Parse Mode is active: Voice Mode is locked to the matching dropdown option for this combo (its raw selection is preserved for All/Standard mode).";
+    }
     addField(
         "V: Voice Mode",
-        isLocked
-            ? "Instrumental Lock is ON: Voice Mode is limited to instrumental modes. Turning the lock OFF restores your previous non-instrumental choice unless you change it here."
-            : "Choose how V: Vocal & V: Ins are emitted. 'Inst. Takeover' moves Vocal melody into Ins and mutes V: Vocal.",
-        mkSelect(voiceOpts, effVm, (v) => (h.voice_mode = v), {
-            title: isLocked ? "Limited to instrumental voice modes while Instrumental Lock is ON" : "",
-        })
+        voiceHelp,
+        mkSelect(VOICE_MODE_OPTIONS, mappedVm, (v) => (h.voice_mode = v), voiceExtra)
     );
 
-    const effNeutralize = isLocked ? true : Boolean(h.neutralize_vocal_labels);
+    const noVocalCombo = isCustomCombo && !hasVocal;
+    const keepLabelsForcedOff = combo === "vocal";
+    const effNeutralize = noVocalCombo ? true : (keepLabelsForcedOff ? false : Boolean(h.neutralize_vocal_labels));
+    let neutralizeExtra = {};
+    if (noVocalCombo) neutralizeExtra = { disabled: true, title: "Forced ON — Parse Mode has no vocal component (instrumental/chords guard)" };
+    else if (keepLabelsForcedOff) neutralizeExtra = { disabled: true, title: "Forced OFF for Vocal Only (keeps vocal section labels)" };
     addField(
         "Neutralize Labels",
         "Rewrite % verse/% chorus/% bridge to % instrumental/% solo/% interlude in output ABC so YuE2 doesn't expect a singer.",
@@ -174,11 +268,11 @@ export function renderInstrumentalLockPanel({
             [["false", "No (Keep Labels)"], ["true", "Yes (Instrumental Tags)"]],
             String(effNeutralize),
             (v) => (h.neutralize_vocal_labels = v === "true"),
-            isLocked ? { disabled: true, title: "Forced ON while Instrumental Lock is ON" } : {}
+            neutralizeExtra
         )
     );
 
-    const effExplicitZ = isLocked ? true : Boolean(h.explicit_z_rests_in_vocal);
+    const effExplicitZ = noVocalCombo ? true : Boolean(h.explicit_z_rests_in_vocal);
     addField(
         "Explicit 'z' in Vocal",
         "Emit explicit per-bar z32 rests instead of compressed Z4 rests on un-chorded empty bars.",
@@ -186,28 +280,212 @@ export function renderInstrumentalLockPanel({
             [["false", "No (Compact Z)"], ["true", "Yes (Explicit z Rests)"]],
             String(effExplicitZ),
             (v) => (h.explicit_z_rests_in_vocal = v === "true"),
-            isLocked ? { disabled: true, title: "Forced ON while Instrumental Lock is ON" } : {}
+            noVocalCombo ? { disabled: true, title: "Forced ON while Parse Mode has no vocal component" } : {}
         )
     );
 
+    // Inst. Lyrics button sits immediately to the right of Explicit 'z' in Vocal;
+    // its ? aligns on the same label row as the other field ?s (top-right of cell).
+    const lyricsHelpText = "Reference empty section lyrics that might or might not help with getting vocal only tracks";
+    const lyricsField = document.createElement("div");
+    lyricsField.className = "ss2-field ss2-instrlock-lyrics-field";
+    const lyricsLbl = document.createElement("label");
+    lyricsLbl.innerHTML = `<span></span><span class="ss2-help" title="${lyricsHelpText}">?</span>`;
     const lyricsBtn = document.createElement("button");
     lyricsBtn.className = `ss2-btn ss2-instrlock-lyrics-btn${showLyricsDrawer ? " primary" : ""}`;
-    lyricsBtn.textContent = "📝 Instrumental Lyrics";
-    lyricsBtn.title = "Show/hide the Instrumental Lyrics panel below ABC Instrumental Lock (synced inst_lyrics tags)";
+    lyricsBtn.textContent = "📝 Inst. Lyrics";
+    lyricsBtn.title = lyricsHelpText;
     lyricsBtn.onclick = (e) => {
         e.stopPropagation();
         onToggleLyricsDrawer?.();
     };
-    groupBody.appendChild(lyricsBtn);
+    lyricsField.append(lyricsLbl, lyricsBtn);
+    sub.appendChild(lyricsField);
+
+    const actionsWrap = document.createElement("div");
+    actionsWrap.className = "ss2-instrlock-buttons";
+
+    const instAbcBtn = document.createElement("button");
+    instAbcBtn.className = `ss2-btn${showInstAbcDrawer ? " primary" : ""}`;
+    instAbcBtn.textContent = "🎸 Display Instrumental Only ABC";
+    instAbcBtn.title = "Show/hide the Instrumental Only ABC panel below ABC Inst./Chords/Vocal Lock (pure instrumental notes — same as the instrumental_abc output)";
+    instAbcBtn.onclick = (e) => {
+        e.stopPropagation();
+        onToggleInstAbcDrawer?.();
+    };
+
+    const chordsAbcBtn = document.createElement("button");
+    chordsAbcBtn.className = `ss2-btn${showChordsAbcDrawer ? " primary" : ""}`;
+    chordsAbcBtn.textContent = "🎼 Display Chords Only ABC";
+    chordsAbcBtn.title = "Show/hide the Chords Only ABC panel below ABC Inst./Chords/Vocal Lock (chords only — same as the chords_abc output)";
+    chordsAbcBtn.onclick = (e) => {
+        e.stopPropagation();
+        onToggleChordsAbcDrawer?.();
+    };
+
+    const vocalAbcBtn = document.createElement("button");
+    vocalAbcBtn.className = `ss2-btn${showVocalAbcDrawer ? " primary" : ""}`;
+    vocalAbcBtn.textContent = "🎤 Display Vocal Only ABC";
+    vocalAbcBtn.title = "Show/hide the Vocal Only ABC panel below ABC Inst./Chords/Vocal Lock (pure vocal notes — same as the vocal_abc output)";
+    vocalAbcBtn.onclick = (e) => {
+        e.stopPropagation();
+        onToggleVocalAbcDrawer?.();
+    };
+
+    actionsWrap.append(instAbcBtn, chordsAbcBtn, vocalAbcBtn);
+    grp.appendChild(actionsWrap);
 
     panel.appendChild(groupsWrap);
 
-    if (isLocked) {
+    if (noteMergeActive) {
         const note = document.createElement("div");
-        note.className = "ss2-instrlock-note";
-        note.textContent = "Instrumental Lock is ON — Voice Mode is limited to instrumental modes; Neutralize Labels and Explicit 'z' in Vocal are forced ON. Turning it OFF restores your previous raw selections.";
+        note.className = "ss2-instrlock-note merge-on";
+        note.textContent = "Note Merging is active and overrides Parse Mode, the title-bar quick presets, and Voice Mode for main abc only. Turn Note Merging Off in the Note Merging panel to use these controls again. Stem outputs stay pure.";
+        panel.appendChild(note);
+    } else if (isCustomCombo) {
+        const activeLabel = PARSE_COMBO_BUTTONS.find((p) => p.value === combo)?.label
+            || PARSE_ONLY_LABELS[combo]
+            || combo;
+        const note = document.createElement("div");
+        const noteCls = (hasChords && !hasVocal) ? " chords-on" : (hasVocal ? " vocal-on" : "");
+        note.className = `ss2-instrlock-note${noteCls}`;
+        note.textContent = `Parse Mode ${activeLabel} is active on main abc — excluded components are skipped non-destructively (DAW notes stay intact; Voice Mode is locked to the matching dropdown option while a custom combo is active). The separate stem outputs always stay pure (instrumental_abc = Ins only, chords_abc = Chords only, vocal_abc = Vocal only).`;
         panel.appendChild(note);
     }
+
+    return panel;
+}
+
+const NOTE_MERGE_MODE_OPTIONS = [
+    { value: "off", label: "Off", color: "#94a3b8", tip: "Off — main abc uses Parse Mode / Voice Mode as above" },
+    { value: "vocal_to_ins_takeover", label: "🎤→🎸 Takeover", color: "#38bdf8", tip: "Vocal → Ins Takeover (Vocal priority — Ins fills gaps)" },
+    { value: "vocal_to_ins_fill", label: "🎤→🎸 Fill Rests", color: "#22d3ee", tip: "Vocal → Ins Fill Rests (Ins priority — Vocal fills Ins rests)" },
+    { value: "ins_to_vocal_takeover", label: "🎸→🎤 Takeover", color: "#f472b6", tip: "Ins → Vocal Takeover (Ins priority — Vocal fills gaps; model may sing Ins notes)" },
+    { value: "ins_to_vocal_fill", label: "🎸→🎤 Fill Rests", color: "#c084fc", tip: "Ins → Vocal Fill Rests (Vocal priority — Ins fills Vocal rests; model may sing Ins notes)" },
+];
+
+const NOTE_MERGE_CHORDS_OPTIONS = [
+    { value: "keep", label: "Keep Chords", color: "#34d399", tip: "Keep chord symbols in main abc while Note Merging is active" },
+    { value: "remove", label: "Remove Chords", color: "#f87171", tip: "Remove chord symbols from main abc while Note Merging is active" },
+];
+
+const NOTE_MERGE_DETAILS = {
+    off: "Note Merging is Off: main abc follows Parse Mode / title-bar quick presets / Voice Mode as usual.",
+    vocal_to_ins_takeover: "Vocal melody becomes the lead in V: Ins; original Ins notes only fill gaps where Vocal is silent; V: Vocal is emptied (may be treated as instrumental).",
+    vocal_to_ins_fill: "V: Ins stays the lead; Vocal notes are inserted only into Ins rests/gaps; V: Vocal is emptied (may be treated as instrumental).",
+    ins_to_vocal_takeover: "Ins melody moves into V: Vocal as lead — the model may sing the instrumental notes; original Vocal notes only fill gaps where Ins is silent; V: Ins is emptied.",
+    ins_to_vocal_fill: "V: Vocal stays the lead; Ins notes are inserted only into Vocal rests/gaps — the model may sing those instrumental notes; V: Ins is emptied.",
+};
+
+export function renderNoteMergingPanel({
+    state,
+    showPanel,
+    onToggleShow,
+    onParamChange,
+    enableAutoSelect,
+    headerExtras = null,
+    setupDrag = null,
+}) {
+    const h = state.header;
+    const mode = String(h.note_merge_mode || "off");
+    const chords = String(h.note_merge_chords || "keep");
+    const active = mode !== "off";
+
+    const panel = document.createElement("div");
+    panel.className = "ss2-panel ss2-panel-notemerge";
+    const hdr = document.createElement("div");
+    hdr.className = `ss2-panel-header ss2-panel-hdr-notemerge${showPanel ? "" : " collapsed"}`;
+
+    const hdrLeft = document.createElement("div");
+    hdrLeft.className = "ss2-hdr-left";
+    if (headerExtras?.gripEl) hdrLeft.appendChild(headerExtras.gripEl);
+    const titleSpan = document.createElement("span");
+    titleSpan.textContent = "🔀 Note Merging";
+    hdrLeft.appendChild(titleSpan);
+    hdr.appendChild(hdrLeft);
+
+    const hdrRight = document.createElement("div");
+    hdrRight.className = "ss2-hdr-right";
+    if (headerExtras?.toolsEl) hdrRight.appendChild(headerExtras.toolsEl);
+    const caret = document.createElement("span");
+    caret.textContent = showPanel ? "▾" : "▸";
+    hdrRight.appendChild(caret);
+    hdr.appendChild(hdrRight);
+    hdr.onclick = onToggleShow;
+    if (typeof setupDrag === "function") setupDrag(panel, hdr);
+    panel.appendChild(hdr);
+
+    if (!showPanel) return panel;
+
+    const groupsWrap = document.createElement("div");
+    groupsWrap.className = "ss2-param-groups";
+    const grp = document.createElement("div");
+    grp.className = "ss2-param-group";
+    grp.style.borderLeftColor = "#f97316";
+    grp.style.background = hexToRgba("#f97316", 0.06);
+    const ttl = document.createElement("div");
+    ttl.className = "ss2-param-group-title";
+    ttl.style.color = "#fb923c";
+    ttl.textContent = "Note Merging (Main abc only)";
+    grp.appendChild(ttl);
+
+    const mkOptionRow = (rowLabel, options, currentValue, onSelect) => {
+        const row = document.createElement("div");
+        row.className = "ss2-notemerge-row";
+        const lbl = document.createElement("span");
+        lbl.className = "ss2-notemerge-row-lbl";
+        lbl.textContent = rowLabel;
+        row.appendChild(lbl);
+        for (const opt of options) {
+            const isActive = String(currentValue) === String(opt.value);
+            const b = document.createElement("button");
+            b.type = "button";
+            b.className = "ss2-mode-btn";
+            b.textContent = `${isActive ? "●" : "○"} ${opt.label}`;
+            b.title = `${opt.tip}${isActive ? " (ACTIVE)" : ""}`;
+            if (isActive) {
+                b.style.background = hexToRgba(opt.color, 0.30);
+                b.style.borderColor = opt.color;
+                b.style.color = "#ffffff";
+                b.style.boxShadow = `0 0 0 1px ${hexToRgba(opt.color, 0.55)}`;
+            } else {
+                b.style.borderColor = hexToRgba(opt.color, 0.38);
+                b.style.color = hexToRgba(opt.color, 0.9);
+            }
+            b.onclick = (e) => {
+                e.stopPropagation();
+                if (isActive) return;
+                onParamChange?.(() => onSelect(opt.value));
+            };
+            row.appendChild(b);
+        }
+        return row;
+    };
+
+    grp.appendChild(mkOptionRow(
+        "Merge Mode:",
+        NOTE_MERGE_MODE_OPTIONS,
+        mode,
+        (v) => { h.note_merge_mode = v; }
+    ));
+    grp.appendChild(mkOptionRow(
+        "Chords:",
+        NOTE_MERGE_CHORDS_OPTIONS,
+        chords,
+        (v) => { h.note_merge_chords = v; }
+    ));
+
+    groupsWrap.appendChild(grp);
+    panel.appendChild(groupsWrap);
+
+    const modeOpt = NOTE_MERGE_MODE_OPTIONS.find((o) => o.value === mode);
+    const modeLabel = modeOpt ? modeOpt.label : mode;
+    const note = document.createElement("div");
+    note.className = `ss2-instrlock-note${active ? " merge-on" : ""}`;
+    note.textContent = active
+        ? `Note Merging is active (${modeLabel}; ${chords === "remove" ? "chords removed" : "chords kept"}) — overrides Parse Mode / title-bar presets / Voice Mode for main abc only. ${NOTE_MERGE_DETAILS[mode] || ""} Stem outputs (instrumental_abc / chords_abc / vocal_abc) stay pure.`
+        : NOTE_MERGE_DETAILS.off;
+    panel.appendChild(note);
 
     return panel;
 }
@@ -623,6 +901,64 @@ export function renderDawAbcDrawer({
     return abcPanel;
 }
 
+export function renderStemAbcDrawer({ kind = "instrumental", abcText = "" }) {
+    const isInst = kind === "instrumental";
+    const isChords = kind === "chords";
+    const title = isInst ? "Instrumental Only ABC" : (isChords ? "Chords Only ABC" : "Vocal Only ABC");
+    const panelCls = isInst ? "ss2-panel-inst-abc" : (isChords ? "ss2-panel-chords-abc" : "ss2-panel-vocal-abc");
+    const hdrCls = isInst ? "ss2-panel-hdr-inst-abc" : (isChords ? "ss2-panel-hdr-chords-abc" : "ss2-panel-hdr-vocal-abc");
+    const emptyText = isInst
+        ? "% Instrumental-only ABC (same as the instrumental_abc output) will appear here after running or previewing."
+        : (isChords
+            ? "% Chords-only ABC (same as the chords_abc output) will appear here after running or previewing."
+            : "% Vocal-only ABC (same as the vocal_abc output) will appear here after running or previewing.");
+
+    const panel = document.createElement("div");
+    panel.className = `ss2-panel ss2-panel-output ${panelCls}`;
+    const hdr = document.createElement("div");
+    hdr.className = `ss2-panel-header ${hdrCls}`;
+    hdr.style.cursor = "default";
+
+    const hdrLeft = document.createElement("div");
+    hdrLeft.className = "ss2-hdr-left";
+    const titleSpan = document.createElement("span");
+    titleSpan.textContent = title;
+    titleSpan.title = isInst
+        ? "ABC containing only Instrumental notes — no chords, no vocal notes (identical to the instrumental_abc node output)"
+        : (isChords
+            ? "ABC containing only chord symbols — no instrumental or vocal notes (identical to the chords_abc node output)"
+            : "ABC containing only Vocal melody notes — no instrumentals, no chords (identical to the vocal_abc node output)");
+    hdrLeft.appendChild(titleSpan);
+    hdr.appendChild(hdrLeft);
+
+    const hdrRight = document.createElement("div");
+    hdrRight.className = "ss2-hdr-right";
+    const copyBtn = document.createElement("button");
+    copyBtn.className = "ss2-btn tiny";
+    copyBtn.textContent = "📋 Copy ABC";
+    copyBtn.title = `Copy ${title} to clipboard`;
+    copyBtn.disabled = !abcText;
+    copyBtn.onclick = (e) => {
+        e.stopPropagation();
+        if (abcText) navigator.clipboard?.writeText(abcText);
+        copyBtn.textContent = "✓ Copied";
+        setTimeout(() => {
+            if (copyBtn.isConnected) copyBtn.textContent = "📋 Copy ABC";
+        }, 1000);
+    };
+    hdrRight.appendChild(copyBtn);
+    hdr.appendChild(hdrRight);
+    panel.appendChild(hdr);
+
+    const ta = document.createElement("textarea");
+    ta.className = "ss2-textarea";
+    ta.readOnly = true;
+    ta.value = abcText || emptyText;
+    panel.appendChild(ta);
+
+    return panel;
+}
+
 export function renderInstLyricsDrawer({ instLyrics }) {
     const lyrPanel = document.createElement("div");
     lyrPanel.className = "ss2-panel ss2-panel-lyrics ss2-panel-lyrics-drawer";
@@ -634,7 +970,7 @@ export function renderInstLyricsDrawer({ instLyrics }) {
     hdrLeft.className = "ss2-hdr-left";
     const titleSpan = document.createElement("span");
     titleSpan.textContent = "Instrumental Lyrics";
-    titleSpan.title = "Synced inst_lyrics tags to wire to YuE2 lyrics input when using Instrumental Lock";
+    titleSpan.title = "Synced inst_lyrics tags to wire to YuE2 lyrics input when using Instrumental Only / no-vocal Parse Modes";
     hdrLeft.appendChild(titleSpan);
     lyrHdr.appendChild(hdrLeft);
 

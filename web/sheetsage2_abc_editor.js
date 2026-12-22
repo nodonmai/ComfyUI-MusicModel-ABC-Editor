@@ -5,6 +5,7 @@ import {
     renderDawAbcDrawer,
     renderInstLyricsDrawer,
     renderManualPasteDrawer,
+    renderStemAbcDrawer,
 } from "./lib/params_panel.js";
 import { openPianoRollModal } from "./lib/pianoroll.js";
 import {
@@ -19,9 +20,85 @@ import { MiniABCSynth } from "./lib/synth.js";
 
 const SEED_CONTROL_OPTIONS = ["fixed", "increment", "decrement", "randomize"];
 const CACHE_MODES = ["ram_and_disk", "ram_only", "disk_only"];
+const PARSE_COMBOS = ["all", "ins+chords", "ins+vocal", "chords+vocal", "ins", "chords", "vocal"];
+const NOTE_MERGE_MODES = ["off", "vocal_to_ins_takeover", "vocal_to_ins_fill", "ins_to_vocal_takeover", "ins_to_vocal_fill"];
+const NOTE_MERGE_MODE_ALIASES = {
+    none: "off",
+    vocal_to_ins: "vocal_to_ins_takeover",
+    inst_takeover: "vocal_to_ins_takeover",
+    inst_fill_rests: "vocal_to_ins_fill",
+    ins_to_vocal: "ins_to_vocal_takeover",
+    vocal_takeover: "ins_to_vocal_takeover",
+    vocal_fill_rests: "ins_to_vocal_fill",
+};
+const PARSE_COMBO_ALIASES = {
+    standard: "all", both: "all", full: "all",
+    instrumental: "ins", instrumental_only: "ins", inst: "ins", ins_only: "ins",
+    chords_only: "chords", chord: "chords", chords: "chords",
+    vocal_only: "vocal", vocals: "vocal",
+    ins_chords: "ins+chords", inschords: "ins+chords", instrumental_chords: "ins+chords",
+    ins_vocal: "ins+vocal", instrumental_vocal: "ins+vocal",
+    chords_vocal: "chords+vocal", vocal_chords: "chords+vocal",
+};
 
 function normalizeCacheMode(v) {
     return CACHE_MODES.includes(v) ? v : "ram_only";
+}
+
+function normalizeParseCombo(v, legacyHeader = null) {
+    const raw = String(v ?? "").trim().toLowerCase();
+    if (PARSE_COMBOS.includes(raw)) return raw;
+    if (PARSE_COMBO_ALIASES[raw]) return PARSE_COMBO_ALIASES[raw];
+    const compact = raw.replace(/\s+/g, "").replace(/[_\-]+/g, "+");
+    if (PARSE_COMBOS.includes(compact)) return compact;
+    if (PARSE_COMBO_ALIASES[compact]) return PARSE_COMBO_ALIASES[compact];
+    if (legacyHeader && typeof legacyHeader === "object") {
+        if (legacyHeader.inst_lock) return "ins";
+        if (legacyHeader.vocal_lock) return "vocal";
+    }
+    return "all";
+}
+
+function normalizeNoteMergeMode(v) {
+    const raw = String(v ?? "").trim().toLowerCase();
+    if (NOTE_MERGE_MODES.includes(raw)) return raw;
+    if (NOTE_MERGE_MODE_ALIASES[raw]) return NOTE_MERGE_MODE_ALIASES[raw];
+    const compact = raw.replace(/\s+/g, "_").replace(/-/g, "_");
+    if (NOTE_MERGE_MODES.includes(compact)) return compact;
+    if (NOTE_MERGE_MODE_ALIASES[compact]) return NOTE_MERGE_MODE_ALIASES[compact];
+    return "off";
+}
+
+function normalizeNoteMergeChords(v) {
+    const raw = String(v ?? "").trim().toLowerCase();
+    return ["remove", "removed", "no", "false", "off", "none", "without"].includes(raw) ? "remove" : "keep";
+}
+
+function normalizeNoteMergeHeaderFields(header) {
+    if (!header || typeof header !== "object") return;
+    header.note_merge_mode = normalizeNoteMergeMode(header.note_merge_mode);
+    header.note_merge_chords = normalizeNoteMergeChords(header.note_merge_chords);
+}
+
+function migrateLegacyHeaderFields(header, rawIncomingHeader = null) {
+    if (!header || typeof header !== "object") return;
+    const incoming = (rawIncomingHeader && typeof rawIncomingHeader === "object") ? rawIncomingHeader : null;
+    const hasIncomingCombo = Boolean(incoming)
+        && Object.prototype.hasOwnProperty.call(incoming, "parse_combo")
+        && String(incoming.parse_combo ?? "").trim() !== "";
+    if (hasIncomingCombo) {
+        header.parse_combo = normalizeParseCombo(incoming.parse_combo);
+    } else if (incoming && Object.keys(incoming).length > 0) {
+        // Legacy saved state/preset with no parse_combo: migrate old lock flags.
+        if (incoming.inst_lock) header.parse_combo = "ins";
+        else if (incoming.vocal_lock) header.parse_combo = "vocal";
+        else header.parse_combo = "all";
+    } else {
+        header.parse_combo = normalizeParseCombo(header.parse_combo);
+    }
+    for (const k of ["inst_lock", "vocal_lock", "instrumental_abc_chords", "vocal_abc_chords"]) {
+        delete header[k];
+    }
 }
 
 function randomSeedValue(maxSeed = 0xFFFFFFFFFFFFFFFF) {
@@ -51,7 +128,9 @@ function defaultState() {
             custom_duration_value: "auto",
             custom_duration_mult: 1.0,
             voice_mode: "both",
-            inst_lock: false,
+            parse_combo: "all",
+            note_merge_mode: "off",
+            note_merge_chords: "keep",
             neutralize_vocal_labels: false,
             explicit_z_rests_in_vocal: false,
             ending_style: "none",
@@ -81,7 +160,7 @@ function sanitizeNodeInputs(node) {
     if (!Array.isArray(node.inputs)) return;
     for (let i = node.inputs.length - 1; i >= 0; i--) {
         const inp = node.inputs[i];
-        if (!inp || !inp.name || inp.name === "editor_state_json" || inp.name === "unique_id") {
+        if (!inp || !inp.name || inp.name === "editor_state_json" || inp.name === "connected_outputs_key" || inp.name === "unique_id") {
             node.removeInput(i);
             continue;
         }
@@ -155,16 +234,49 @@ app.registerExtension({
                 w.computeSize = () => [0, -4];
             }
 
+            // Hidden widget mirroring which output slots are linked so ComfyUI's
+            // cache re-runs the node when output connections change (backend also
+            // inspects the prompt graph to only compute the requested outputs).
+            const outputsKeyW = node.widgets?.find((w) => w.name === "connected_outputs_key");
+            if (outputsKeyW) {
+                outputsKeyW.hidden = true;
+                outputsKeyW.computeSize = () => [0, -4];
+            }
+            const OUTPUT_SLOT_NAMES = ["abc", "duration", "duration_int", "inst_lyrics", "instrumental_abc", "chords_abc", "vocal_abc", "abc_passthrough"];
+            const isOutputSlotLinked = (slot) => {
+                if (!slot) return false;
+                if (Array.isArray(slot.links)) return slot.links.length > 0;
+                if (Array.isArray(slot.link)) return slot.link.length > 0;
+                return slot.link !== null && slot.link !== undefined;
+            };
+            const syncConnectedOutputsKey = () => {
+                if (!outputsKeyW) return;
+                const names = [];
+                (node.outputs || []).forEach((slot, idx) => {
+                    if (isOutputSlotLinked(slot)) {
+                        const nm = slot?.name || OUTPUT_SLOT_NAMES[idx] || `out_${idx}`;
+                        names.push(nm);
+                    }
+                });
+                const key = names.join(",");
+                if (outputsKeyW.value !== key) {
+                    outputsKeyW.value = key;
+                    if (typeof outputsKeyW.callback === "function") outputsKeyW.callback(key);
+                }
+            };
+
             let state = defaultState();
             const loadStateFromWidget = () => {
+                let rawIncomingHeader = null;
                 try {
                     if (stateWidget?.value) {
                         const parsed = JSON.parse(stateWidget.value);
                         if (parsed && typeof parsed === "object") {
+                            rawIncomingHeader = (parsed.header && typeof parsed.header === "object") ? parsed.header : {};
                             state = {
                                 ...defaultState(),
                                 ...parsed,
-                                header: { ...defaultState().header, ...(parsed.header || {}) },
+                                header: { ...defaultState().header, ...rawIncomingHeader },
                                 layout: normalizeLayout(parsed.layout),
                                 audio_hashes: (parsed.audio_hashes && typeof parsed.audio_hashes === "object") ? parsed.audio_hashes : {},
                             };
@@ -175,6 +287,8 @@ app.registerExtension({
                     state.seed_after_generate = "randomize";
                 }
                 state.cache_mode = normalizeCacheMode(state.cache_mode);
+                migrateLegacyHeaderFields(state.header, rawIncomingHeader);
+                normalizeNoteMergeHeaderFields(state.header);
             };
             loadStateFromWidget();
 
@@ -191,6 +305,9 @@ app.registerExtension({
             let showDawAbcDrawer = false;
             let showCacheDrawer = false;
             let showLyricsDrawer = false;
+            let showInstAbcDrawer = false;
+            let showChordsAbcDrawer = false;
+            let showVocalAbcDrawer = false;
             let manualAbcDrafts = {};
             let displayAbcStatus = {};
             let activePlayIdx = -1;
@@ -439,6 +556,25 @@ app.registerExtension({
 
             const applyPayload = (payload) => {
                 if (!payload) return;
+                // On node execution only connected outputs are computed; keep the
+                // last preview values for any omitted ABC/stems/lyrics/validation fields.
+                if (cachedPayload) {
+                    for (const k of ["output_abc", "inst_lyrics", "instrumental_abc", "chords_abc", "vocal_abc", "abc_passthrough"]) {
+                        if ((payload[k] === undefined || payload[k] === null) && cachedPayload[k] !== undefined) {
+                            payload[k] = cachedPayload[k];
+                        }
+                    }
+                    if (payload.playback === undefined && cachedPayload.playback !== undefined) {
+                        payload.playback = cachedPayload.playback;
+                    }
+                    if (payload.stats && cachedPayload.stats) {
+                        for (const k of ["validation_ok", "validation_warnings"]) {
+                            if (payload.stats[k] === undefined && cachedPayload.stats[k] !== undefined) {
+                                payload.stats[k] = cachedPayload.stats[k];
+                            }
+                        }
+                    }
+                }
                 cachedPayload = payload;
                 if (payload.abc_inputs) cachedAbcInputs = payload.abc_inputs;
                 if (payload.wired_abc_inputs) wiredAbcInputs = payload.wired_abc_inputs;
@@ -939,6 +1075,8 @@ app.registerExtension({
                     }
                 }
                 state.header = nextHdr;
+                migrateLegacyHeaderFields(state.header, incomingHdr);
+                normalizeNoteMergeHeaderFields(state.header);
                 const incomingLayout = (settings.layout && typeof settings.layout === "object") ? settings.layout : {};
                 state.layout = normalizeLayout({
                     order: incomingLayout.order,
@@ -1155,7 +1293,8 @@ app.registerExtension({
                     sources: cachedPayload?.sources || {},
                     outputAbc: cachedPayload?.output_abc || "",
                     instLyrics: cachedPayload?.inst_lyrics || "",
-                    instLockOn: Boolean(state.header?.inst_lock),
+                    parseCombo: String(state.header?.parse_combo || "all"),
+                    noteMergeActive: String(state.header?.note_merge_mode || "off") !== "off",
                     curMode: String(getWidgetVal("abc_input_transcription_mode", "melody")),
                     tCache: stats.transcription_cache || null,
                     cachedAudioHashes,
@@ -1168,6 +1307,9 @@ app.registerExtension({
                     showDawAbcDrawer,
                     showCacheDrawer,
                     showLyricsDrawer,
+                    showInstAbcDrawer,
+                    showChordsAbcDrawer,
+                    showVocalAbcDrawer,
                     seedValue: getSeedValue(),
                     seedControlMode: getSeedControlMode(),
                     isExpandedFit,
@@ -1200,6 +1342,9 @@ app.registerExtension({
                     toggleDawAbcDrawer: () => { showDawAbcDrawer = !showDawAbcDrawer; render(); },
                     toggleCacheDrawer: () => { showCacheDrawer = !showCacheDrawer; render(); },
                     toggleLyricsDrawer: () => { showLyricsDrawer = !showLyricsDrawer; render(); },
+                    toggleInstAbcDrawer: () => { showInstAbcDrawer = !showInstAbcDrawer; render(); },
+                    toggleChordsAbcDrawer: () => { showChordsAbcDrawer = !showChordsAbcDrawer; render(); },
+                    toggleVocalAbcDrawer: () => { showVocalAbcDrawer = !showVocalAbcDrawer; render(); },
                     saveSettings, loadSettings, settingsFlash,
                     importMidiFile, exportMidi, clearAbcCache, toggleFitNode,
                     setDawPresetPick: (v) => { dawPresetPick = v; render(); },
@@ -1370,10 +1515,30 @@ app.registerExtension({
                             }));
                         }
                     }
-                    if (secId === "instrumental_lock" && showLyricsDrawer) {
-                        container.appendChild(renderInstLyricsDrawer({
-                            instLyrics: cachedPayload?.inst_lyrics || "",
-                        }));
+                    if (secId === "instrumental_lock") {
+                        if (showLyricsDrawer) {
+                            container.appendChild(renderInstLyricsDrawer({
+                                instLyrics: cachedPayload?.inst_lyrics || "",
+                            }));
+                        }
+                        if (showInstAbcDrawer) {
+                            container.appendChild(renderStemAbcDrawer({
+                                kind: "instrumental",
+                                abcText: cachedPayload?.instrumental_abc || "",
+                            }));
+                        }
+                        if (showChordsAbcDrawer) {
+                            container.appendChild(renderStemAbcDrawer({
+                                kind: "chords",
+                                abcText: cachedPayload?.chords_abc || "",
+                            }));
+                        }
+                        if (showVocalAbcDrawer) {
+                            container.appendChild(renderStemAbcDrawer({
+                                kind: "vocal",
+                                abcText: cachedPayload?.vocal_abc || "",
+                            }));
+                        }
                     }
                 };
 
@@ -1411,6 +1576,8 @@ app.registerExtension({
             node.onConnectionsChange = function () {
                 if (origConnectionsChange) origConnectionsChange.apply(this, arguments);
                 syncDynamicAppendInputs(node);
+                syncConnectedOutputsKey();
+                setTimeout(syncConnectedOutputsKey, 0);
                 render();
             };
 
@@ -1418,6 +1585,8 @@ app.registerExtension({
             node.onConfigure = function () {
                 if (origConfigure) origConfigure.apply(this, arguments);
                 syncDynamicAppendInputs(node);
+                syncConnectedOutputsKey();
+                setTimeout(syncConnectedOutputsKey, 0);
                 loadStateFromWidget();
                 syncSeedControlWidget();
                 synth.setInstrument(state.header?.preview_instrument || "piano");
@@ -1463,7 +1632,10 @@ app.registerExtension({
             }
 
             node.setSize([Math.max(node.size?.[0] || 900, 900), Math.max(node.size?.[1] || 1040, 1040)]);
-            setTimeout(() => syncDynamicAppendInputs(node), 0);
+            setTimeout(() => {
+                syncDynamicAppendInputs(node);
+                syncConnectedOutputsKey();
+            }, 0);
             render();
             return res;
         };

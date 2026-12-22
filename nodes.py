@@ -8,11 +8,12 @@ import math
 import os
 import threading
 import time
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, Iterable, List, Optional, Set, Tuple
 
 from .abc_theory import (
     KEY_DEFS,
     Measure,
+    _merge_fill_rests,
     ParsedScore,
     Section,
     apply_ending_style,
@@ -71,8 +72,179 @@ INSTRUMENTAL_VOICE_MODES = (
     "inst_fill_rests",
     "inst_takeover_no_chords",
     "ins_only",
+    "ins_only_no_chords",
     "spoken_word",
 )
+
+# Parse Mode combos: which components from the arranged sections are included in main abc.
+PARSE_COMBO_COMPONENTS: Dict[str, Tuple[str, ...]] = {
+    "all": ("ins", "chords", "vocal"),
+    "ins+chords": ("ins", "chords"),
+    "ins+vocal": ("ins", "vocal"),
+    "chords+vocal": ("chords", "vocal"),
+    "ins": ("ins",),
+    "chords": ("chords",),
+    "vocal": ("vocal",),
+}
+PARSE_COMBO_ALIASES: Dict[str, str] = {
+    "standard": "all",
+    "both": "all",
+    "full": "all",
+    "instrumental": "ins",
+    "instrumental_only": "ins",
+    "inst": "ins",
+    "ins_only": "ins",
+    "chords_only": "chords",
+    "chord": "chords",
+    "chords": "chords",
+    "vocal_only": "vocal",
+    "vocals": "vocal",
+    "ins_chords": "ins+chords",
+    "inschords": "ins+chords",
+    "instrumental_chords": "ins+chords",
+    "ins_vocal": "ins+vocal",
+    "instrumental_vocal": "ins+vocal",
+    "chords_vocal": "chords+vocal",
+    "vocal_chords": "chords+vocal",
+}
+
+
+def _normalize_parse_combo(raw: Any) -> str:
+    s = str(raw or "").strip().lower()
+    if s in PARSE_COMBO_COMPONENTS:
+        return s
+    if s in PARSE_COMBO_ALIASES:
+        return PARSE_COMBO_ALIASES[s]
+    compact = s.replace(" ", "").replace("_", "+").replace("-", "+")
+    if compact in PARSE_COMBO_COMPONENTS:
+        return compact
+    if compact in PARSE_COMBO_ALIASES:
+        return PARSE_COMBO_ALIASES[compact]
+    return "all"
+
+
+NOTE_MERGE_MODES: Dict[str, Tuple[str, ...]] = {
+    "off": (),
+    "vocal_to_ins_takeover": ("vocal_to_ins", "takeover"),
+    "vocal_to_ins_fill": ("vocal_to_ins", "fill"),
+    "ins_to_vocal_takeover": ("ins_to_vocal", "takeover"),
+    "ins_to_vocal_fill": ("ins_to_vocal", "fill"),
+}
+NOTE_MERGE_MODE_ALIASES: Dict[str, str] = {
+    "none": "off",
+    "off": "off",
+    "vocal_to_ins": "vocal_to_ins_takeover",
+    "vocal_to_ins_takeover": "vocal_to_ins_takeover",
+    "inst_takeover": "vocal_to_ins_takeover",
+    "vocal_to_ins_fill": "vocal_to_ins_fill",
+    "inst_fill_rests": "vocal_to_ins_fill",
+    "ins_to_vocal": "ins_to_vocal_takeover",
+    "ins_to_vocal_takeover": "ins_to_vocal_takeover",
+    "vocal_takeover": "ins_to_vocal_takeover",
+    "ins_to_vocal_fill": "ins_to_vocal_fill",
+    "vocal_fill_rests": "ins_to_vocal_fill",
+}
+
+
+def _normalize_note_merge_mode(raw: Any) -> str:
+    s = str(raw or "").strip().lower()
+    if s in NOTE_MERGE_MODES:
+        return s
+    if s in NOTE_MERGE_MODE_ALIASES:
+        return NOTE_MERGE_MODE_ALIASES[s]
+    compact = s.replace(" ", "_").replace("-", "_")
+    if compact in NOTE_MERGE_MODES:
+        return compact
+    if compact in NOTE_MERGE_MODE_ALIASES:
+        return NOTE_MERGE_MODE_ALIASES[compact]
+    return "off"
+
+
+def _normalize_note_merge_chords(raw: Any) -> str:
+    s = str(raw or "").strip().lower()
+    if s in ("remove", "removed", "no", "false", "off", "none", "without"):
+        return "remove"
+    return "keep"
+
+
+def _apply_note_merge_sections(
+    sections: List[Section],
+    mode: str,
+    chords_mode: str = "keep",
+) -> List[Section]:
+    """Non-destructively merge Vocal/Ins sources in copied sections for main abc."""
+    mode = _normalize_note_merge_mode(mode)
+    if mode == "off":
+        return copy.deepcopy(sections)
+    out = copy.deepcopy(sections)
+    keep_chords = _normalize_note_merge_chords(chords_mode) != "remove"
+    for sec in out:
+        for m in sec.measures:
+            if mode == "vocal_to_ins_takeover":
+                if m.vocal_notes:
+                    m.ins_notes = _merge_fill_rests(m.vocal_notes, m.ins_notes)
+                    m.vocal_notes = []
+            elif mode == "vocal_to_ins_fill":
+                if m.vocal_notes:
+                    m.ins_notes = _merge_fill_rests(m.ins_notes, m.vocal_notes)
+                    m.vocal_notes = []
+            elif mode == "ins_to_vocal_takeover":
+                if m.ins_notes:
+                    m.vocal_notes = _merge_fill_rests(m.ins_notes, m.vocal_notes)
+                    m.ins_notes = []
+            elif mode == "ins_to_vocal_fill":
+                if m.ins_notes:
+                    m.vocal_notes = _merge_fill_rests(m.vocal_notes, m.ins_notes)
+                    m.ins_notes = []
+            if not keep_chords:
+                m.chords = []
+    return out
+
+
+def _apply_header_overrides(header: Dict[str, Any], incoming: Any) -> Dict[str, Any]:
+    """Merge editor header overrides, migrating legacy inst_lock/vocal_lock into parse_combo."""
+    incoming_dict = incoming if isinstance(incoming, dict) else {}
+    header.update(incoming_dict)
+    raw_combo = incoming_dict.get("parse_combo")
+    has_explicit_combo = raw_combo is not None and str(raw_combo).strip() != ""
+    if has_explicit_combo:
+        header["parse_combo"] = _normalize_parse_combo(raw_combo)
+    elif incoming_dict.get("inst_lock"):
+        header["parse_combo"] = "ins"
+    elif incoming_dict.get("vocal_lock"):
+        header["parse_combo"] = "vocal"
+    else:
+        header["parse_combo"] = "all"
+    for legacy_key in ("inst_lock", "vocal_lock", "instrumental_abc_chords", "vocal_abc_chords"):
+        header.pop(legacy_key, None)
+    header["note_merge_mode"] = _normalize_note_merge_mode(header.get("note_merge_mode"))
+    header["note_merge_chords"] = _normalize_note_merge_chords(header.get("note_merge_chords"))
+    return header
+
+
+def _parse_combo_parts(combo: str) -> Tuple[str, ...]:
+    return PARSE_COMBO_COMPONENTS.get(_normalize_parse_combo(combo), ("ins", "chords", "vocal"))
+
+
+def _filter_sections_components(
+    sections: List[Section],
+    parts: Tuple[str, ...],
+    in_place: bool = False,
+) -> List[Section]:
+    """Non-destructively clear excluded components from copied sections."""
+    out = sections if in_place else copy.deepcopy(sections)
+    keep_ins = "ins" in parts
+    keep_chords = "chords" in parts
+    keep_vocal = "vocal" in parts
+    for sec in out:
+        for m in sec.measures:
+            if not keep_vocal:
+                m.vocal_notes = []
+            if not keep_ins:
+                m.ins_notes = []
+            if not keep_chords:
+                m.chords = []
+    return out
 
 REMIX_MODE_CHOICES = [
     "Balanced (Theory + Bucket)",
@@ -353,7 +525,9 @@ def _default_header() -> Dict[str, Any]:
         "custom_duration_value": "auto",
         "custom_duration_mult": 1.0,
         "voice_mode": "both",
-        "inst_lock": False,
+        "parse_combo": "all",
+        "note_merge_mode": "off",
+        "note_merge_chords": "keep",
         "neutralize_vocal_labels": False,
         "explicit_z_rests_in_vocal": False,
         "ending_style": "none",
@@ -639,17 +813,146 @@ def _resolve_clip_measures(
 
 
 def _effective_voice_settings(header: Dict[str, Any]) -> Tuple[str, bool, bool, bool]:
-    inst_lock = bool(header.get("inst_lock", False))
     raw_vm = str(header.get("voice_mode", "both"))
     neutralize = bool(header.get("neutralize_vocal_labels", False))
     explicit_z = bool(header.get("explicit_z_rests_in_vocal", False))
-
-    if inst_lock:
-        eff_vm = raw_vm if raw_vm in INSTRUMENTAL_VOICE_MODES else "inst_takeover"
-        return eff_vm, True, True, True
-
     is_inst = raw_vm in INSTRUMENTAL_VOICE_MODES
     return raw_vm, neutralize, explicit_z, is_inst
+
+
+OUTPUT_SLOT_NAMES = (
+    "abc",
+    "duration",
+    "duration_int",
+    "inst_lyrics",
+    "instrumental_abc",
+    "chords_abc",
+    "vocal_abc",
+    "abc_passthrough",
+)
+OUTPUT_SLOT_GROUP = {
+    0: "main",
+    1: "main",
+    2: "main",
+    3: "main",
+    4: "instrumental",
+    5: "chords",
+    6: "vocal",
+    7: "passthrough",
+}
+_ALL_OUTPUT_GROUPS = {"main", "instrumental", "chords", "vocal", "passthrough"}
+
+
+def _normalize_requested_outputs(requested_outputs: Optional[Iterable[str]]) -> Set[str]:
+    """Map output names/indices to compute groups: 'main', 'instrumental', 'chords', 'vocal'."""
+    if requested_outputs is None:
+        return set(_ALL_OUTPUT_GROUPS)
+    groups: Set[str] = set()
+    for item in requested_outputs:
+        s = str(item or "").strip().lower()
+        if not s:
+            continue
+        if s in ("all", "*"):
+            return set(_ALL_OUTPUT_GROUPS)
+        if s.isdigit():
+            groups.add(OUTPUT_SLOT_GROUP.get(int(s), "main"))
+        elif s in ("main", "abc", "duration", "duration_int", "inst_lyrics", "regular"):
+            groups.add("main")
+        elif s in ("instrumental", "instrumental_abc", "instrumental_only", "inst", "inst_only"):
+            groups.add("instrumental")
+        elif s in ("chords", "chords_abc", "chords_only", "chord"):
+            groups.add("chords")
+        elif s in ("vocal", "vocal_abc", "vocal_only"):
+            groups.add("vocal")
+        elif s in ("abc_passthrough", "passthrough"):
+            groups.add("passthrough")
+    return groups
+
+
+def _parse_output_key_hint(raw_key: Any) -> Set[str]:
+    groups: Set[str] = set()
+    if not isinstance(raw_key, str):
+        return groups
+    for tok in raw_key.replace(";", ",").split(","):
+        tok = tok.strip().lower()
+        if not tok:
+            continue
+        if tok.isdigit():
+            groups.add(OUTPUT_SLOT_GROUP.get(int(tok), "main"))
+        elif tok in ("abc", "duration", "duration_int", "inst_lyrics", "main"):
+            groups.add("main")
+        elif tok in ("instrumental_abc", "instrumental", "inst"):
+            groups.add("instrumental")
+        elif tok in ("chords_abc", "chords", "chord"):
+            groups.add("chords")
+        elif tok in ("vocal_abc", "vocal"):
+            groups.add("vocal")
+        elif tok in ("abc_passthrough", "passthrough"):
+            groups.add("passthrough")
+    return groups
+
+
+def _detect_requested_outputs(
+    unique_id: Optional[str],
+    prompt: Optional[Any] = None,
+    dynprompt: Optional[Any] = None,
+    connected_outputs_key: Optional[str] = None,
+) -> Set[str]:
+    """Inspect the queued prompt graph to find which output slots are linked.
+
+    Falls back to the hidden frontend widget key, and if no graph information is
+    available at all (e.g. direct Python calls) computes every output group.
+    """
+    hint_groups = _parse_output_key_hint(connected_outputs_key)
+    prompt_dict: Optional[Dict[str, Any]] = None
+    if isinstance(dynprompt, dict):
+        prompt_dict = dynprompt
+    elif dynprompt is not None and callable(getattr(dynprompt, "get_original_prompt", None)):
+        try:
+            prompt_dict = dynprompt.get_original_prompt()
+        except Exception:
+            prompt_dict = None
+    if not isinstance(prompt_dict, dict) and isinstance(prompt, dict):
+        prompt_dict = prompt
+
+    if isinstance(prompt_dict, dict):
+        node_ids: Set[str] = set()
+        if unique_id is not None:
+            node_ids.add(str(unique_id))
+        if dynprompt is not None and callable(getattr(dynprompt, "get_real_node_id", None)):
+            try:
+                node_ids.add(str(dynprompt.get_real_node_id(unique_id)))
+            except Exception:
+                pass
+        linked_indices: Set[int] = set()
+        for node_info in prompt_dict.values():
+            if not isinstance(node_info, dict):
+                continue
+            inputs = node_info.get("inputs")
+            if not isinstance(inputs, dict):
+                continue
+            for val in inputs.values():
+                if (
+                    isinstance(val, (list, tuple))
+                    and len(val) == 2
+                    and str(val[0]) in node_ids
+                    and isinstance(val[1], int)
+                ):
+                    linked_indices.add(val[1])
+        if linked_indices:
+            groups = {OUTPUT_SLOT_GROUP.get(i, "main") for i in linked_indices}
+            groups.update(hint_groups)
+            return groups or {"main"}
+        # Graph inspected but nothing is linked (or key hint exists): main is enough for UI payload.
+        if hint_groups:
+            return hint_groups
+        return {"main"}
+
+    if hint_groups:
+        return hint_groups
+    if connected_outputs_key is not None:
+        return {"main"}
+    return set(_ALL_OUTPUT_GROUPS)
 
 
 def process_abc_arrangement(
@@ -663,7 +966,14 @@ def process_abc_arrangement(
     transcription_mode: str = "melody",
     audio_hashes: Optional[Dict[str, str]] = None,
     for_execution: bool = False,
+    requested_outputs: Optional[Iterable[str]] = None,
 ) -> Tuple[str, Dict[str, Any], List[Section], int, str, str]:
+    requested_groups = _normalize_requested_outputs(requested_outputs)
+    want_main = "main" in requested_groups
+    want_inst_stem = "instrumental" in requested_groups
+    want_chords_stem = "chords" in requested_groups
+    want_vocal_stem = "vocal" in requested_groups
+
     parsed_sources: Dict[str, ParsedScore] = {}
     sources_ui: Dict[str, Any] = {}
 
@@ -676,8 +986,16 @@ def process_abc_arrangement(
                 sources_ui[src_id] = summarize_score_for_ui(sc, src_id)
 
     header = _default_header()
-    if isinstance(editor_state.get("header"), dict):
-        header.update(editor_state["header"])
+    _apply_header_overrides(header, editor_state.get("header"))
+    parse_combo = _normalize_parse_combo(header.get("parse_combo"))
+    header["parse_combo"] = parse_combo
+    parse_parts = _parse_combo_parts(parse_combo)
+    is_custom_parse = parse_combo != "all"
+    note_merge_mode = _normalize_note_merge_mode(header.get("note_merge_mode"))
+    note_merge_chords = _normalize_note_merge_chords(header.get("note_merge_chords"))
+    header["note_merge_mode"] = note_merge_mode
+    header["note_merge_chords"] = note_merge_chords
+    note_merge_active = note_merge_mode != "off"
 
     eff_global_remix_pct = _resolve_global_remix_pct(header, global_remix_pct)
     eff_remix_mode = _resolve_remix_mode(header, remix_mode)
@@ -706,8 +1024,11 @@ def process_abc_arrangement(
             "clip_previews": [],
             "header": header,
             "user_presets": user_presets,
-            "output_abc": empty_abc,
-            "inst_lyrics": "",
+            "output_abc": empty_abc if want_main else None,
+            "inst_lyrics": "" if want_main else None,
+            "instrumental_abc": "" if want_inst_stem else None,
+            "chords_abc": "" if want_chords_stem else None,
+            "vocal_abc": "" if want_vocal_stem else None,
             "stats": {
                 "total_bars": 0,
                 "duration_sec": 0.0,
@@ -782,8 +1103,11 @@ def process_abc_arrangement(
             "clip_previews": [],
             "header": header,
             "user_presets": user_presets,
-            "output_abc": "",
-            "inst_lyrics": "",
+            "output_abc": "" if want_main else None,
+            "inst_lyrics": "" if want_main else None,
+            "instrumental_abc": "" if want_inst_stem else None,
+            "chords_abc": "" if want_chords_stem else None,
+            "vocal_abc": "" if want_vocal_stem else None,
             "stats": {
                 "total_bars": 0,
                 "duration_sec": 0.0,
@@ -868,6 +1192,16 @@ def process_abc_arrangement(
         except ValueError:
             pass
 
+    # Snapshot the arranged sections before main voice-mode/lock transformations so
+    # the component/stem sections can be built independently of them.
+    need_component_base = (
+        want_inst_stem
+        or want_chords_stem
+        or want_vocal_stem
+        or (want_main and (is_custom_parse or note_merge_active))
+    )
+    stem_base_snapshot = copy.deepcopy(assembled_sections) if need_component_base else None
+
     eff_voice_mode, neutralize_labels, explicit_z_vocal, is_inst_mode = _effective_voice_settings(header)
 
     emit_chords = True
@@ -898,6 +1232,7 @@ def process_abc_arrangement(
     do_fit_bars = False
     do_scale_bpm = False
     eff_target_s = daw_base_duration
+    body_target_s: Optional[float] = None
     length_mode_active = False
 
     if eff_length_mode in (
@@ -956,6 +1291,91 @@ def process_abc_arrangement(
             emit_chords=emit_chords,
         )
 
+    # Component/stem sections built from the pre-voice-mode snapshot so pure
+    # Ins / Chords / Vocal outputs & custom Parse Mode combos stay independent.
+    component_section_cache: Dict[Tuple[str, ...], List[Section]] = {}
+
+    def _component_sections(parts: Tuple[str, ...]) -> List[Section]:
+        key = tuple(parts)
+        if key in component_section_cache:
+            return component_section_cache[key]
+        secs = _filter_sections_components(copy.deepcopy(stem_base_snapshot or []), key)
+        if do_fit_bars and eff_target_s > 0 and body_target_s is not None and secs:
+            secs = extend_sections_to_duration(
+                secs,
+                target_sec=body_target_s,
+                bpm=eff_bpm,
+                bucket=bucket,
+                remix_mode=eff_remix_mode,
+                extension_remix_pct=auto_ext_remix,
+                seed=int(seed),
+                allow_trim=True,
+            )
+        secs = _filter_sections_components(secs, key, in_place=True)
+        if ending_style != "none" and secs:
+            secs = apply_ending_style(
+                secs,
+                ending_style=ending_style,
+                is_instrumental=("vocal" not in key),
+                emit_chords=("chords" in key),
+            )
+        secs = _filter_sections_components(secs, key, in_place=True)
+        component_section_cache[key] = secs
+        return secs
+
+    stem_sections: Dict[str, List[Section]] = {}
+    if stem_base_snapshot is not None:
+        if want_inst_stem:
+            inst_sections = copy.deepcopy(_component_sections(("ins",)))
+            for sec in inst_sections:
+                sec.label = neutralize_section_label(sec.label)
+            stem_sections["instrumental"] = inst_sections
+        if want_chords_stem:
+            chords_sections = copy.deepcopy(_component_sections(("chords",)))
+            for sec in chords_sections:
+                sec.label = neutralize_section_label(sec.label)
+            stem_sections["chords"] = chords_sections
+        if want_vocal_stem:
+            vocal_sections = copy.deepcopy(_component_sections(("vocal",)))
+            stem_sections["vocal"] = vocal_sections
+
+    # Note Merging (exclusive, main abc only) overrides Parse Mode / title-bar presets / Voice Mode.
+    if want_main and note_merge_active:
+        full_sections = _component_sections(("ins", "chords", "vocal"))
+        assembled_sections = _apply_note_merge_sections(
+            full_sections,
+            mode=note_merge_mode,
+            chords_mode=note_merge_chords,
+        )
+        emit_chords = note_merge_chords != "remove"
+        is_inst_mode = note_merge_mode in ("vocal_to_ins_takeover", "vocal_to_ins_fill")
+        neutralize_labels = bool(header.get("neutralize_vocal_labels", False))
+        explicit_z_vocal = bool(header.get("explicit_z_rests_in_vocal", False))
+        clip_previews = [
+            build_clip_pianoroll_preview(assembled_sections[i])
+            for i in range(min(len(valid_timeline), len(assembled_sections)))
+        ]
+    # Custom Parse Mode combos override Voice Mode for main abc; the standard
+    # "all" combo keeps the exact legacy voice-mode behavior.
+    elif want_main and is_custom_parse:
+        custom_parts = tuple(p for p in ("ins", "chords", "vocal") if p in parse_parts)
+        assembled_sections = copy.deepcopy(_component_sections(custom_parts))
+        is_inst_mode = "vocal" not in custom_parts
+        emit_chords = "chords" in custom_parts
+        if "vocal" not in custom_parts:
+            neutralize_labels = True
+            explicit_z_vocal = True
+        elif parse_combo == "vocal":
+            neutralize_labels = False
+            explicit_z_vocal = bool(header.get("explicit_z_rests_in_vocal", False))
+        else:
+            neutralize_labels = bool(header.get("neutralize_vocal_labels", False))
+            explicit_z_vocal = bool(header.get("explicit_z_rests_in_vocal", False))
+        clip_previews = [
+            build_clip_pianoroll_preview(assembled_sections[i])
+            for i in range(min(len(valid_timeline), len(assembled_sections)))
+        ]
+
     if do_scale_bpm and eff_target_s > 0 and assembled_sections:
         cur_dur_s = compute_sections_duration(assembled_sections, eff_bpm)
         if cur_dur_s > 0:
@@ -967,31 +1387,105 @@ def process_abc_arrangement(
             sec.label = neutralize_section_label(sec.label)
 
     unit_setting = str(header.get("unit_length", "auto"))
-    if unit_setting == "keep":
-        eff_unit_denom = main_score.unit_denom
-    elif unit_setting in ("16", "32", "64"):
-        eff_unit_denom = int(unit_setting)
-    else:
-        eff_unit_denom = choose_auto_unit_denom(assembled_sections, fallback=main_score.unit_denom)
 
-    output_abc = serialize_score(
-        assembled_sections,
-        tune_index=tune_idx,
-        title=title,
-        unit_denom=eff_unit_denom,
-        bpm=eff_bpm,
-        emit_chords=emit_chords,
-        explicit_z_vocal=explicit_z_vocal,
-    )
+    def _resolve_unit_denom(secs: List[Section]) -> int:
+        if unit_setting == "keep":
+            return main_score.unit_denom
+        if unit_setting in ("16", "32", "64"):
+            return int(unit_setting)
+        return choose_auto_unit_denom(secs, fallback=main_score.unit_denom)
 
-    inst_lyrics = build_synced_lyrics(assembled_sections, is_instrumental=is_inst_mode)
+    eff_unit_denom = _resolve_unit_denom(assembled_sections)
 
-    ok, warnings = validate_abc_dialect(output_abc)
+    output_abc = ""
+    inst_lyrics = ""
+    ok, warnings = True, []
+    if want_main:
+        output_abc = serialize_score(
+            assembled_sections,
+            tune_index=tune_idx,
+            title=title,
+            unit_denom=eff_unit_denom,
+            bpm=eff_bpm,
+            emit_chords=emit_chords,
+            explicit_z_vocal=explicit_z_vocal,
+        )
+        inst_lyrics = build_synced_lyrics(assembled_sections, is_instrumental=is_inst_mode)
+        ok, warnings = validate_abc_dialect(output_abc)
+
+    instrumental_abc = ""
+    if want_inst_stem:
+        inst_secs = stem_sections.get("instrumental", [])
+        inst_unit_denom = _resolve_unit_denom(inst_secs)
+        instrumental_abc = serialize_score(
+            inst_secs,
+            tune_index=tune_idx,
+            title=title,
+            unit_denom=inst_unit_denom,
+            bpm=eff_bpm,
+            emit_chords=False,
+            explicit_z_vocal=True,
+        )
+
+    chords_abc = ""
+    if want_chords_stem:
+        chords_secs = stem_sections.get("chords", [])
+        chords_unit_denom = _resolve_unit_denom(chords_secs)
+        chords_abc = serialize_score(
+            chords_secs,
+            tune_index=tune_idx,
+            title=title,
+            unit_denom=chords_unit_denom,
+            bpm=eff_bpm,
+            emit_chords=True,
+            explicit_z_vocal=True,
+        )
+
+    vocal_abc = ""
+    if want_vocal_stem:
+        vocal_secs = stem_sections.get("vocal", [])
+        vocal_unit_denom = _resolve_unit_denom(vocal_secs)
+        vocal_abc = serialize_score(
+            vocal_secs,
+            tune_index=tune_idx,
+            title=title,
+            unit_denom=vocal_unit_denom,
+            bpm=eff_bpm,
+            emit_chords=False,
+            explicit_z_vocal=bool(header.get("explicit_z_rests_in_vocal", False)),
+        )
+
     playback = extract_playback_data(assembled_sections, eff_bpm)
     total_bars = sum(len(s.measures) for s in assembled_sections)
     vocal_note_count = sum(len(m.vocal_notes) for s in assembled_sections for m in s.measures)
     ins_note_count = sum(len(m.ins_notes) for s in assembled_sections for m in s.measures)
     first_m = assembled_sections[0].measures[0] if (assembled_sections and assembled_sections[0].measures) else None
+
+    stats: Dict[str, Any] = {
+        "total_bars": total_bars,
+        "duration_sec": playback["duration_sec"],
+        "orig_duration_sec": orig_main_duration,
+        "daw_base_duration_sec": daw_base_duration,
+        "target_duration_sec": round(eff_target_s, 2),
+        "length_mode_active": length_mode_active,
+        "vocal_note_count": vocal_note_count,
+        "ins_note_count": ins_note_count,
+        "parse_combo": parse_combo,
+        "note_merge_mode": note_merge_mode,
+        "note_merge_chords": note_merge_chords,
+        "inst_lock_active": parse_combo == "ins",
+        "chords_lock_active": parse_combo == "chords",
+        "vocal_lock_active": parse_combo == "vocal",
+        "effective_bpm": eff_bpm,
+        "effective_meter": f"{first_m.meter_num}/{first_m.meter_den}" if first_m else "4/4",
+        "effective_key": first_m.key if first_m else main_score.key,
+        "effective_unit_denom": eff_unit_denom,
+        "transcription_mode": mode_norm,
+        "cache_count": get_abc_cache_count(editor_state.get("cache_mode")),
+    }
+    if want_main:
+        stats["validation_ok"] = ok
+        stats["validation_warnings"] = warnings
 
     payload = {
         "sources": sources_ui,
@@ -1001,27 +1495,12 @@ def process_abc_arrangement(
         "clip_previews": clip_previews,
         "header": header,
         "user_presets": user_presets,
-        "output_abc": output_abc,
-        "inst_lyrics": inst_lyrics,
-        "stats": {
-            "total_bars": total_bars,
-            "duration_sec": playback["duration_sec"],
-            "orig_duration_sec": orig_main_duration,
-            "daw_base_duration_sec": daw_base_duration,
-            "target_duration_sec": round(eff_target_s, 2),
-            "length_mode_active": length_mode_active,
-            "vocal_note_count": vocal_note_count,
-            "ins_note_count": ins_note_count,
-            "inst_lock_active": bool(header.get("inst_lock", False)),
-            "effective_bpm": eff_bpm,
-            "effective_meter": f"{first_m.meter_num}/{first_m.meter_den}" if first_m else "4/4",
-            "effective_key": first_m.key if first_m else main_score.key,
-            "effective_unit_denom": eff_unit_denom,
-            "transcription_mode": mode_norm,
-            "cache_count": get_abc_cache_count(editor_state.get("cache_mode")),
-            "validation_ok": ok,
-            "validation_warnings": warnings,
-        },
+        "output_abc": output_abc if want_main else None,
+        "inst_lyrics": inst_lyrics if want_main else None,
+        "instrumental_abc": instrumental_abc if want_inst_stem else None,
+        "chords_abc": chords_abc if want_chords_stem else None,
+        "vocal_abc": vocal_abc if want_vocal_stem else None,
+        "stats": stats,
         "playback": playback,
     }
     return output_abc, payload, assembled_sections, eff_bpm, title, inst_lyrics
@@ -1263,8 +1742,7 @@ if HAS_COMFY_SERVER:
 
         main_score = parsed_sources.get("main") or next(iter(parsed_sources.values()))
         header = _default_header()
-        if isinstance(editor_state.get("header"), dict):
-            header.update(editor_state["header"])
+        _apply_header_overrides(header, editor_state.get("header"))
         bucket = build_song_bucket(list(parsed_sources.values()))
         conform_keys = bool(header.get("conform_append_keys", True))
 
@@ -1365,8 +1843,7 @@ if HAS_COMFY_SERVER:
 
         editor_state = body.get("editor_state") or {}
         header = _default_header()
-        if isinstance(editor_state.get("header"), dict):
-            header.update(editor_state["header"])
+        _apply_header_overrides(header, editor_state.get("header"))
         header["ending_style"] = "none"
 
         temp_state = dict(editor_state)
@@ -1386,14 +1863,44 @@ if HAS_COMFY_SERVER:
         if not sections:
             return web.json_response({"error": "Load at least one section before generating an ending."}, status=400)
 
-        eff_vm, _, _, is_inst_mode = _effective_voice_settings(header)
-        emit_chords = eff_vm not in ("melody_only", "inst_takeover_no_chords")
+        ending_parse_combo = _normalize_parse_combo(header.get("parse_combo"))
+        ending_note_merge_mode = _normalize_note_merge_mode(header.get("note_merge_mode"))
+        ending_note_merge_chords = _normalize_note_merge_chords(header.get("note_merge_chords"))
+        ending_parts: Tuple[str, ...] = ()
+        if ending_note_merge_mode != "off":
+            is_inst_mode = ending_note_merge_mode in ("vocal_to_ins_takeover", "vocal_to_ins_fill")
+            emit_chords = ending_note_merge_chords != "remove"
+        elif ending_parse_combo != "all":
+            ending_parts = _parse_combo_parts(ending_parse_combo)
+            is_inst_mode = "vocal" not in ending_parts
+            emit_chords = "chords" in ending_parts
+        else:
+            eff_vm, _, _, is_inst_mode = _effective_voice_settings(header)
+            emit_chords = eff_vm not in (
+                "melody_only",
+                "inst_takeover_no_chords",
+                "ins_only_no_chords",
+                "vocal_only_no_chords",
+            )
         bars = generate_ending_bars(
             sections,
             ending_style=ending_style,
             is_instrumental=is_inst_mode,
             emit_chords=emit_chords,
         )
+        if ending_note_merge_mode != "off" and bars:
+            merged_ending = _apply_note_merge_sections(
+                [Section(label="outro", measures=bars)],
+                ending_note_merge_mode,
+                ending_note_merge_chords,
+            )
+            bars = merged_ending[0].measures if merged_ending else []
+        elif ending_parse_combo != "all" and bars:
+            filtered_ending = _filter_sections_components(
+                [Section(label="outro", measures=bars)],
+                ending_parts,
+            )
+            bars = filtered_ending[0].measures if filtered_ending else []
         return web.json_response({
             "label": "outro",
             "bars": measures_to_json_bars(bars, bpm_fallback=eff_bpm),
@@ -1414,8 +1921,7 @@ if HAS_COMFY_SERVER:
         remix_mode = _extract_body_remix_mode(body, editor_state)
 
         header = _default_header()
-        if isinstance(editor_state.get("header"), dict):
-            header.update(editor_state["header"])
+        _apply_header_overrides(header, editor_state.get("header"))
 
         timeline = editor_state.get("timeline") or []
         if clip_idx < 0 or clip_idx >= len(timeline):
@@ -1511,6 +2017,9 @@ class SheetSage2ABCEditor:
         }
         for i in range(1, 10):
             optional_inputs[f"audio_abc_append_{i}"] = ("AUDIO",)
+        # Hidden-in-UI widget maintained by the frontend: comma-separated names of
+        # linked output slots so ComfyUI re-executes when output connections change.
+        optional_inputs["connected_outputs_key"] = ("STRING", {"default": "", "multiline": False})
 
         return {
             "required": {
@@ -1521,11 +2030,22 @@ class SheetSage2ABCEditor:
             "optional": optional_inputs,
             "hidden": {
                 "unique_id": "UNIQUE_ID",
+                "prompt": "PROMPT",
+                "dynprompt": "DYNPROMPT",
             },
         }
 
-    RETURN_TYPES = ("STRING", "FLOAT", "INT", "STRING")
-    RETURN_NAMES = ("abc", "duration", "duration_int", "inst_lyrics")
+    RETURN_TYPES = ("STRING", "FLOAT", "INT", "STRING", "STRING", "STRING", "STRING", "STRING")
+    RETURN_NAMES = (
+        "abc",
+        "duration",
+        "duration_int",
+        "inst_lyrics",
+        "instrumental_abc",
+        "chords_abc",
+        "vocal_abc",
+        "abc_passthrough",
+    )
     FUNCTION = "execute"
     OUTPUT_NODE = True
     CATEGORY = "audio/SheetSage2"
@@ -1546,7 +2066,10 @@ class SheetSage2ABCEditor:
         audio_abc_append_7: Optional[Any] = None,
         audio_abc_append_8: Optional[Any] = None,
         audio_abc_append_9: Optional[Any] = None,
+        connected_outputs_key: Optional[str] = None,
         unique_id: Optional[str] = None,
+        prompt: Optional[Any] = None,
+        dynprompt: Optional[Any] = None,
     ) -> Dict[str, Any]:
         try:
             editor_state = json.loads(editor_state_json) if editor_state_json else {}
@@ -1554,6 +2077,18 @@ class SheetSage2ABCEditor:
                 editor_state = {}
         except Exception:
             editor_state = {}
+
+        requested_groups = _detect_requested_outputs(
+            unique_id,
+            prompt=prompt,
+            dynprompt=dynprompt,
+            connected_outputs_key=connected_outputs_key,
+        )
+        want_main = "main" in requested_groups
+        want_inst_stem = "instrumental" in requested_groups
+        want_chords_stem = "chords" in requested_groups
+        want_vocal_stem = "vocal" in requested_groups
+        want_passthrough = "passthrough" in requested_groups
 
         header_raw = editor_state.get("header") if isinstance(editor_state.get("header"), dict) else {}
         eff_global_remix_pct = _resolve_global_remix_pct(header_raw, 0)
@@ -1592,6 +2127,10 @@ class SheetSage2ABCEditor:
             if a_hash:
                 audio_hashes[slot_key] = a_hash
 
+        # Raw SheetSage2 model ABC from audio_abc_main only — before manual overrides,
+        # DAW edits, parse modes, locks, note merging or any other processing.
+        raw_audio_abc_main = str(wired_inputs.get("main") or "")
+
         abc_inputs = dict(wired_inputs)
         manual_inputs = editor_state.get("manual_abc_inputs")
         if isinstance(manual_inputs, dict):
@@ -1610,11 +2149,20 @@ class SheetSage2ABCEditor:
             transcription_mode=transcription_mode,
             audio_hashes=audio_hashes,
             for_execution=True,
+            requested_outputs=requested_groups,
         )
         payload["execution_sync"] = True
+        payload["requested_outputs"] = sorted(requested_groups)
+        payload["abc_passthrough"] = raw_audio_abc_main if want_passthrough else None
 
-        out_duration_f = float(payload["stats"]["duration_sec"])
-        out_duration_i = int(math.ceil(out_duration_f))
+        out_abc = output_abc if want_main else ""
+        out_inst_lyrics = inst_lyrics if want_main else ""
+        out_instrumental_abc = str(payload.get("instrumental_abc") or "") if want_inst_stem else ""
+        out_chords_abc = str(payload.get("chords_abc") or "") if want_chords_stem else ""
+        out_vocal_abc = str(payload.get("vocal_abc") or "") if want_vocal_stem else ""
+        out_abc_passthrough = raw_audio_abc_main if want_passthrough else ""
+        out_duration_f = float(payload["stats"]["duration_sec"]) if want_main else 0.0
+        out_duration_i = int(math.ceil(out_duration_f)) if want_main else 0
 
         n_hits = sum(1 for v in cache_status.values() if v == "cache_hit")
         n_transcribed = sum(1 for v in cache_status.values() if v == "transcribed")
@@ -1643,7 +2191,16 @@ class SheetSage2ABCEditor:
 
         return {
             "ui": {"editor_payload": [payload]},
-            "result": (output_abc, out_duration_f, out_duration_i, inst_lyrics),
+            "result": (
+                out_abc,
+                out_duration_f,
+                out_duration_i,
+                out_inst_lyrics,
+                out_instrumental_abc,
+                out_chords_abc,
+                out_vocal_abc,
+                out_abc_passthrough,
+            ),
         }
 
 

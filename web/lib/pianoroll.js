@@ -873,10 +873,10 @@ export function openPianoRollModal({
     const selGroup = mkGroup("Selections:", "ss2-pr-group-sel", row1);
     const toolSelectBtn = mkBtn("⬚ Select Box", selGroup);
     toolSelectBtn.title = "Drag a box to select notes";
-    const selVocalAllBtn = mkBtn("🎤 All", selGroup, "voice-vocal");
-    selVocalAllBtn.title = "Switch Edit Mode to Vocal and select all Vocal notes";
     const selInsAllBtn = mkBtn("🎸 All", selGroup, "voice-ins");
     selInsAllBtn.title = "Switch Edit Mode to Instrumental and select all Instrumental notes";
+    const selVocalAllBtn = mkBtn("🎤 All", selGroup, "voice-vocal");
+    selVocalAllBtn.title = "Switch Edit Mode to Vocal and select all Vocal notes";
     const selAllBtn = mkBtn("☑ Select All", selGroup);
     selAllBtn.title = "Select all notes in the active Edit Mode voice";
     const deselBtn = mkBtn("☐ Deselect All", selGroup);
