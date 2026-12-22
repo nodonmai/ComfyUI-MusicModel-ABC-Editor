@@ -773,7 +773,7 @@ export function renderCacheDrawer({
     const hdr = document.createElement("div");
     hdr.className = "ss2-panel-header ss2-panel-hdr-cache";
     hdr.style.cursor = "default";
-    hdr.textContent = "Cache for audio_abc_main";
+    hdr.textContent = "Cache for audio_abc_main & lyrics input";
     pPanel.appendChild(hdr);
 
     const optionsWrap = document.createElement("div");
@@ -801,7 +801,7 @@ export function renderCacheDrawer({
 
     const hint = document.createElement("div");
     hint.className = "ss2-cache-hint";
-    hint.textContent = "RAM cache lasts until ComfyUI restarts; Disk cache is saved to sheetsage2_abc_cache.json. Default: Cache to RAM only (no SSD writes).";
+    hint.textContent = "Stores audio→ABC transcriptions and parsed lyrics [ ] section lists. RAM cache lasts until ComfyUI restarts; Disk cache is saved to sheetsage2_abc_cache.json. Default: Cache to RAM only (no SSD writes).";
     pPanel.appendChild(hint);
 
     const footer = document.createElement("div");
@@ -812,7 +812,7 @@ export function renderCacheDrawer({
     const clearBtn = document.createElement("button");
     clearBtn.className = "ss2-btn tiny";
     clearBtn.textContent = "🗑 Clear Cache";
-    clearBtn.title = "Clear ALL cached SheetSage2 audio→ABC transcriptions from RAM and Disk";
+    clearBtn.title = "Clear ALL cached SheetSage2 audio→ABC transcriptions and parsed lyrics sections from RAM and Disk";
     clearBtn.disabled = cacheCount === 0;
     clearBtn.onclick = () => onClearCache?.();
     footer.append(countEl, clearBtn);
@@ -970,7 +970,7 @@ export function renderInstLyricsDrawer({ instLyrics }) {
     hdrLeft.className = "ss2-hdr-left";
     const titleSpan = document.createElement("span");
     titleSpan.textContent = "Instrumental Lyrics";
-    titleSpan.title = "Synced inst_lyrics tags to wire to YuE2 lyrics input when using Instrumental Only / no-vocal Parse Modes";
+    titleSpan.title = "Reference empty section lyrics — exact [ ] section tags from a connected lyrics input when active, otherwise synced % section labels from the DAW arrangement";
     hdrLeft.appendChild(titleSpan);
     lyrHdr.appendChild(hdrLeft);
 
@@ -999,7 +999,7 @@ export function renderInstLyricsDrawer({ instLyrics }) {
     lyrTa.style.color = "#86efac";
     lyrTa.style.minHeight = "56px";
     lyrTa.readOnly = true;
-    lyrTa.value = instLyrics || "% Synced section / [instrumental] tags will appear here after running or previewing.";
+    lyrTa.value = instLyrics || "% Synced section / [instrumental] tags (or [ ] tags from a connected lyrics input) will appear here after running or previewing.";
     lyrPanel.appendChild(lyrTa);
 
     return lyrPanel;

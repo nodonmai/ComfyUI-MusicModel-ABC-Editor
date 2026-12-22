@@ -350,6 +350,27 @@ export function injectStylesOnce() {
         .ss2-btn.primary:hover { background: #1d4ed8; }
         .ss2-btn.accent { background: #6d28d9; border-color: #8b5cf6; color: #fff; }
         .ss2-btn.accent:hover { background: #5b21b6; }
+        .ss2-btn.danger { background: #991b1b; border-color: #dc2626; color: #fff; font-weight: 600; }
+        .ss2-btn.danger:hover { background: #7f1d1d; }
+        .ss2-btn.daw-blue { background: #1d4ed8; border-color: #60a5fa; color: #fff; }
+        .ss2-btn.daw-slate { background: #475569; border-color: #94a3b8; color: #f1f5f9; }
+        .ss2-btn.daw-teal { background: #0f766e; border-color: #2dd4bf; color: #ecfeff; }
+        .ss2-btn.daw-cyan { background: #0e7490; border-color: #22d3ee; color: #ecfeff; }
+        .ss2-btn.daw-indigo { background: #4338ca; border-color: #818cf8; color: #eef2ff; }
+        .ss2-btn.daw-amber { background: #b45309; border-color: #fbbf24; color: #fffbeb; }
+        .ss2-btn.daw-green { background: #047857; border-color: #34d399; color: #ecfdf5; }
+        .ss2-btn.daw-pink { background: #be185d; border-color: #f472b6; color: #fdf2f8; }
+        .ss2-btn.daw-orange { background: #c2410c; border-color: #fb923c; color: #fff7ed; }
+        .ss2-btn.daw-violet { background: #6d28d9; border-color: #a78bfa; color: #f5f3ff; }
+        .ss2-btn.daw-sky { background: #0369a1; border-color: #38bdf8; color: #f0f9ff; }
+        .ss2-btn.daw-ins { background: #0284c7; border-color: #38bdf8; color: #fff; }
+        .ss2-btn.daw-chords { background: #d97706; border-color: #fbbf24; color: #fff; }
+        .ss2-btn.daw-vocal { background: #db2777; border-color: #f472b6; color: #fff; }
+        .ss2-btn.daw-blue:hover, .ss2-btn.daw-slate:hover, .ss2-btn.daw-teal:hover,
+        .ss2-btn.daw-cyan:hover, .ss2-btn.daw-indigo:hover, .ss2-btn.daw-amber:hover,
+        .ss2-btn.daw-green:hover, .ss2-btn.daw-pink:hover, .ss2-btn.daw-orange:hover,
+        .ss2-btn.daw-violet:hover, .ss2-btn.daw-sky:hover, .ss2-btn.daw-ins:hover,
+        .ss2-btn.daw-chords:hover, .ss2-btn.daw-vocal:hover { filter: brightness(1.14); }
         .ss2-btn.inst-on { background: #059669; border-color: #10b981; color: #fff; font-weight: 600; }
         .ss2-btn.inst-on:hover { background: #047857; }
         .ss2-btn.inst-only-on { background: #0284c7; border-color: #38bdf8; color: #fff; font-weight: 600; box-shadow: 0 0 0 1px rgba(56, 189, 248, 0.45); }
@@ -429,12 +450,123 @@ export function injectStylesOnce() {
         .ss2-btn.playing { background: #dc2626; border-color: #ef4444; color: #fff; }
         .ss2-btn.tiny { padding: 1px 5px; font-size: 10px; }
         .ss2-tl-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
-        .ss2-daw-inline-actions { align-items: center; }
+        .ss2-daw-inline-actions {
+            flex-direction: column;
+            flex-wrap: nowrap;
+            align-items: stretch;
+            gap: 4px;
+            padding: 4px 6px;
+        }
+        .ss2-daw-actions-line {
+            display: flex;
+            flex-wrap: wrap;
+            align-items: center;
+            gap: 4px 7px;
+            min-width: 0;
+        }
+        .ss2-daw-order-row {
+            flex-wrap: nowrap;
+            overflow-x: auto;
+            padding-bottom: 1px;
+        }
+        .ss2-daw-order-row .ss2-daw-action-group {
+            flex-wrap: nowrap;
+            flex-shrink: 0;
+        }
         .ss2-daw-inline-lbl {
             color: #a3e635;
             font-weight: 600;
             white-space: nowrap;
             margin-right: 2px;
+        }
+        .ss2-daw-action-group {
+            display: inline-flex;
+            flex-wrap: wrap;
+            align-items: center;
+            gap: 4px;
+            padding-left: 7px;
+            border-left: 1px solid #334155;
+        }
+        .ss2-daw-cat-lbl {
+            font-size: 9.5px;
+            font-weight: 700;
+            text-transform: uppercase;
+            letter-spacing: 0.35px;
+            white-space: nowrap;
+            margin-right: 1px;
+        }
+        .ss2-daw-rules-wrap {
+            display: inline-flex;
+            align-items: center;
+            gap: 3px;
+            font-size: 9.5px;
+            font-weight: 700;
+            color: #fca5a5;
+            white-space: nowrap;
+        }
+        .ss2-daw-rules-wrap .ss2-select {
+            width: auto;
+            font-size: 9.5px;
+            padding: 1px 4px;
+        }
+
+        /* Lyrics-input section picker modal (Order % titles → Lyrics input) */
+        .ss2-lyrics-modal-overlay {
+            position: fixed;
+            inset: 0;
+            background: rgba(8, 10, 15, 0.78);
+            backdrop-filter: blur(3px);
+            z-index: 10070;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            padding: 18px;
+            font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+            color: #e2e8f0;
+        }
+        .ss2-lyrics-modal {
+            width: min(520px, 94vw);
+            max-height: min(620px, 86vh);
+            display: flex;
+            flex-direction: column;
+            gap: 8px;
+            background: #141720;
+            border: 1px solid #4b5563;
+            border-left: 3px solid #f472b6;
+            border-radius: 8px;
+            padding: 12px;
+            box-shadow: 0 20px 60px rgba(0, 0, 0, 0.6);
+            font-size: 12px;
+        }
+        .ss2-lyrics-modal-title { font-weight: 700; color: #f9a8d4; }
+        .ss2-lyrics-modal-hint { color: #94a3b8; font-size: 11px; line-height: 1.35; }
+        .ss2-lyrics-modal-list {
+            overflow-y: auto;
+            display: flex;
+            flex-direction: column;
+            gap: 4px;
+            padding: 6px;
+            background: #0f1218;
+            border: 1px solid #2c3448;
+            border-radius: 5px;
+            min-height: 60px;
+        }
+        .ss2-lyrics-modal-row {
+            display: flex;
+            align-items: center;
+            gap: 6px;
+            padding: 2px 4px;
+            border-radius: 4px;
+            cursor: pointer;
+        }
+        .ss2-lyrics-modal-row:hover { background: #1b2130; }
+        .ss2-lyrics-modal-row span { color: #f1f5f9; font-family: ui-monospace, monospace; font-size: 11px; }
+        .ss2-lyrics-modal-status { font-size: 11px; font-weight: 600; }
+        .ss2-lyrics-modal-footer {
+            display: flex;
+            justify-content: flex-end;
+            gap: 6px;
+            margin-top: 2px;
         }
 
         /* Parameters panel */

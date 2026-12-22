@@ -296,7 +296,7 @@ export function buildSection(secId, idxInOrder, ctx) {
         const cacheBtn = document.createElement("button");
         cacheBtn.className = `ss2-btn tiny${ctx.showCacheDrawer ? " primary" : ""}`;
         cacheBtn.textContent = `🗄 Cache (${ctx.cacheEntryCount})`;
-        cacheBtn.title = "Open/close cache settings for audio_abc_main (RAM + Disk / RAM only / Disk only) and clear cache";
+        cacheBtn.title = "Open/close cache settings for audio_abc_main & lyrics input (RAM + Disk / RAM only / Disk only) and clear cache";
         cacheBtn.onclick = (e) => { e.stopPropagation(); ctx.toggleCacheDrawer(); };
         panel.appendChild(makeStandardHeader({
             secId, idxInOrder,
@@ -1188,23 +1188,117 @@ export function buildSection(secId, idxInOrder, ctx) {
         // Inline DAW Clip actions — between Source Sections Pool and the clip cards
         const clipActionsBar = document.createElement("div");
         clipActionsBar.className = "ss2-subrow ss2-daw-inline-actions";
+        const clipActionsTopLine = document.createElement("div");
+        clipActionsTopLine.className = "ss2-daw-actions-line";
         const clipActionsLbl = document.createElement("span");
         clipActionsLbl.className = "ss2-daw-inline-lbl";
         clipActionsLbl.textContent = "✂ Clip actions:";
-        clipActionsBar.appendChild(clipActionsLbl);
+        clipActionsTopLine.appendChild(clipActionsLbl);
+        const clipActionsRandomizeLine = document.createElement("div");
+        clipActionsRandomizeLine.className = "ss2-daw-actions-line";
+        const clipActionsOrderLine = document.createElement("div");
+        clipActionsOrderLine.className = "ss2-daw-actions-line ss2-daw-order-row";
 
-        const tlActions = document.createElement("div");
-        tlActions.className = "ss2-tl-actions";
-        tlActions.appendChild(mkBtn("☑ All", "Select all clips in timeline order", () => ctx.selectAllClips(), state.timeline.length === 0));
-        tlActions.appendChild(mkBtn("☐ None", "Clear selection", () => ctx.clearClipSelection(), ctx.selectedCount === 0));
-        tlActions.appendChild(mkBtn(`⊕ Merge Sel (${ctx.selectedCount})`, "Merge selected clips in selection order (#1 → #2 → #3...)", () => ctx.mergeClipsByIndices(ctx.selOrderList), ctx.selectedCount < 2, ctx.selectedCount >= 2 ? "accent" : ""));
-        tlActions.appendChild(mkBtn(`⧉ Duplicate ${ctx.scopeLabel}`, "Duplicate selected clips (or all existing clips) and append", () => ctx.duplicateClips(false), state.timeline.length === 0));
-        tlActions.appendChild(mkBtn(`⧉⇄ Mirror Dup ${ctx.scopeLabel}`, "Duplicate selected (or all) clips in reversed order with bar-mirroring", () => ctx.duplicateClips(true), state.timeline.length === 0));
-        tlActions.appendChild(mkBtn(`⇄ Flip ${ctx.scopeLabel}`, "Reverse order & mirror bars of selected (or all) clips in place", () => ctx.flipClips(), state.timeline.length === 0));
+        const addActionGroup = (parent, title, titleColor, buttons) => {
+            const group = document.createElement("div");
+            group.className = "ss2-daw-action-group";
+            const catLbl = document.createElement("span");
+            catLbl.className = "ss2-daw-cat-lbl";
+            catLbl.textContent = title;
+            if (titleColor) catLbl.style.color = titleColor;
+            group.appendChild(catLbl);
+            for (const b of buttons) group.appendChild(b);
+            parent.appendChild(group);
+        };
+
+        const hasClips = state.timeline.length > 0;
+        const hasMultiClips = state.timeline.length > 1;
+        const shuffleScopeCount = ctx.selectedCount > 0 ? ctx.selectedCount : state.timeline.length;
+        const hasShuffleTargets = shuffleScopeCount > 1;
+        const shuffleScopeLabel = ctx.selectedCount > 0
+            ? `selected clips (${ctx.selectedCount})`
+            : "all clips";
+
+        // Selections: preserves the existing buttons, order, and functions.
+        const selectionButtons = [
+            mkBtn("☑ All", "Select all clips in timeline order", () => ctx.selectAllClips(), !hasClips, "daw-blue"),
+            mkBtn("☐ None", "Clear selection", () => ctx.clearClipSelection(), ctx.selectedCount === 0, "daw-slate"),
+            mkBtn(`⊕ Merge Sel (${ctx.selectedCount})`, "Merge selected clips in selection order (#1 → #2 → #3...)", () => ctx.mergeClipsByIndices(ctx.selOrderList), ctx.selectedCount < 2, "accent"),
+            mkBtn(`⧉ Duplicate ${ctx.scopeLabel}`, "Duplicate selected clips (or all existing clips) and append", () => ctx.duplicateClips(false), !hasClips, "daw-cyan"),
+            mkBtn(`⧉⇄ Mirror Dup ${ctx.scopeLabel}`, "Duplicate selected (or all) clips in reversed order with bar-mirroring", () => ctx.duplicateClips(true), !hasClips, "daw-indigo"),
+            mkBtn(`⇄ Flip ${ctx.scopeLabel}`, "Reverse order & mirror bars of selected (or all) clips in place", () => ctx.flipClips(), !hasClips, "daw-amber"),
+        ];
         if (ctx.selectedCount > 0) {
-            tlActions.appendChild(mkBtn(`✕ Del (${ctx.selectedCount})`, "Delete selected clips", () => ctx.deleteSelectedClips()));
+            selectionButtons.push(mkBtn(`✕ Del (${ctx.selectedCount})`, "Delete selected clips", () => ctx.deleteSelectedClips(), false, "danger"));
         }
-        clipActionsBar.appendChild(tlActions);
+        addActionGroup(clipActionsTopLine, "Selections:", "#c4b5fd", selectionButtons);
+
+        // Shuffle: labels/positions/both plus per-component note & chord shuffles.
+        // Scope automatically follows selection when any clips are selected (else all clips).
+        addActionGroup(clipActionsTopLine, "Shuffle:", "#5eead4", [
+            mkBtn("% titles", `Randomly shuffle the % titles (labels) among ${shuffleScopeLabel} — clip positions stay fixed; includes BLANK / custom clips`, () => ctx.shuffleClipTitles(), !hasShuffleTargets, "daw-pink"),
+            mkBtn("Clips", `Randomly shuffle clip positions among ${shuffleScopeLabel} — each clip keeps its own % title`, () => ctx.shuffleClipPositions(), !hasShuffleTargets, "daw-teal"),
+            mkBtn("Both", `Randomly shuffle both % titles and clip positions independently among ${shuffleScopeLabel}`, () => ctx.shuffleBothClipsAndTitles(), !hasShuffleTargets, "daw-violet"),
+            mkBtn("🎸 Instrumental Notes", `Randomly shuffle instrumental note pitches across all instrumental note slots in ${shuffleScopeLabel} (rhythm slots/durations preserved; affected clips bake to custom bars)`, () => ctx.shuffleVoiceEvents?.("ins"), !hasClips, "daw-ins"),
+            mkBtn("🎼 Chords", `Randomly shuffle chord symbols across all chord slots in ${shuffleScopeLabel} (chord timing preserved; affected clips bake to custom bars)`, () => ctx.shuffleVoiceEvents?.("chords"), !hasClips, "daw-chords"),
+            mkBtn("🎤 Vocal Notes", `Randomly shuffle vocal note pitches across all vocal note slots in ${shuffleScopeLabel} (rhythm slots/durations preserved; affected clips bake to custom bars)`, () => ctx.shuffleVoiceEvents?.("vocal"), !hasClips, "daw-vocal"),
+            mkBtn("🧩 All Contents", `Randomly shuffle instrumental notes, chords, and vocal notes all at once across ${shuffleScopeLabel} (rhythm/chord slots preserved; affected clips bake to custom bars)`, () => ctx.shuffleVoiceEvents?.(["ins", "chords", "vocal"]), !hasClips, "daw-green"),
+            mkBtn("💥 All", `Complete chaos: shuffle % titles, clip positions, and all instrumental/chord/vocal contents together across ${shuffleScopeLabel}`, () => ctx.shuffleEverything?.(), !hasClips, "danger"),
+        ]);
+
+        // Randomize: replaces targeted contents/titles (or rebuilds the timeline) with wild random data.
+        const randomizeRules = ctx.randomizeRules === "wild" ? "wild" : "structured";
+        const randomizeRuleTip = "Structured: keeps each bar's key/meter/BPM, generates random 16th-grid notes and one random chord per bar. Wild: also randomizes key/meter/BPM per bar and allows multiple random chords per bar at random offsets.";
+        const rulesWrap = document.createElement("span");
+        rulesWrap.className = "ss2-daw-rules-wrap";
+        rulesWrap.title = randomizeRuleTip;
+        const rulesLbl = document.createElement("span");
+        rulesLbl.textContent = "Rules:";
+        rulesLbl.title = randomizeRuleTip;
+        const rulesSel = document.createElement("select");
+        rulesSel.className = "ss2-select";
+        rulesSel.title = randomizeRuleTip;
+        for (const [val, lbl] of [["structured", "Structured"], ["wild", "🌪 Wild"]]) {
+            const o = document.createElement("option");
+            o.value = val;
+            o.textContent = lbl;
+            if (val === randomizeRules) o.selected = true;
+            rulesSel.appendChild(o);
+        }
+        rulesSel.onchange = () => ctx.setRandomizeRules?.(rulesSel.value);
+        rulesWrap.append(rulesLbl, rulesSel);
+        const randomizeRuleNote = randomizeRules === "wild"
+            ? "🌪 Wild: random key/meter/BPM + multi-chords"
+            : "Structured: keeps bar key/meter/BPM";
+        addActionGroup(clipActionsRandomizeLine, "Randomize:", "#f87171", [
+            rulesWrap,
+            mkBtn("% titles", `Assign completely random % section titles to ${shuffleScopeLabel} (positions fixed; ${randomizeRuleNote})`, () => ctx.randomizeTitles?.(), !hasClips, "daw-pink"),
+            mkBtn("Clips", `Replace the timeline with 3–7 brand-new random BLANK clips (2–12 bars each, random % titles)${randomizeRules === "wild" ? " and random key/meter/BPM per bar" : ""} — ignores selection`, () => ctx.randomizeClipsSetup?.(), false, "daw-teal"),
+            mkBtn("Both", "Reverse-randomize both: rebuild the timeline with random blank clips and re-roll random % titles", () => ctx.randomizeBoth?.(), false, "daw-violet"),
+            mkBtn("🎸 Instrumental Notes", `Replace instrumental notes in ${shuffleScopeLabel} with random generated notes (${randomizeRuleNote})`, () => ctx.randomizeClipContents?.(["ins"]), !hasClips, "daw-ins"),
+            mkBtn("🎼 Chords", `Replace chords in ${shuffleScopeLabel} with random generated chords (${randomizeRuleNote})`, () => ctx.randomizeClipContents?.(["chords"]), !hasClips, "daw-chords"),
+            mkBtn("🎤 Vocal Notes", `Replace vocal notes in ${shuffleScopeLabel} with random generated notes (${randomizeRuleNote})`, () => ctx.randomizeClipContents?.(["vocal"]), !hasClips, "daw-vocal"),
+            mkBtn("🧩 All Contents", `Replace instrumental notes, chords, and vocal notes in ${shuffleScopeLabel} with random generated data (${randomizeRuleNote})`, () => ctx.randomizeClipContents?.(["ins", "chords", "vocal"]), !hasClips, "daw-green"),
+            mkBtn("💥 All", `Complete chaos: replace the timeline with random blank clips, random % titles, and random instrumental notes + chords + vocal notes (${randomizeRuleNote}) — ignores selection`, () => ctx.randomizeAllChaos?.(), false, "danger"),
+        ]);
+
+        // Order Timeline + Order % titles stay together in one single row.
+        // Order Timeline: reorders the clips together with their labels.
+        addActionGroup(clipActionsOrderLine, "Order Timeline:", "#fb923c", [
+            mkBtn("Main", ctx.hasMainSourceSections ? "Reorder existing clips by abc_main section order (content/labels travel with each clip; unmatched clips stay last)" : "No abc_main source sections loaded to order by", () => ctx.orderTimelineByMain(), !hasMultiClips || !ctx.hasMainSourceSections, "daw-blue"),
+            mkBtn("Intro to Outro", "Order clips in a model-agnostic song flow: Intro first, Outro last, middle arranged into typical Verse / Pre-Chorus / Chorus / Bridge alternation", () => ctx.orderTimelineIntroToOutro(), !hasMultiClips, "daw-green"),
+            mkBtn("Most bars", "Order clips by most bars first, least bars last", () => ctx.orderTimelineByBars(true), !hasMultiClips, "daw-orange"),
+            mkBtn("Least bars", "Order clips by least bars first, most bars last", () => ctx.orderTimelineByBars(false), !hasMultiClips, "daw-sky"),
+        ]);
+
+        // Order % titles: changes only the labels, clip positions stay fixed.
+        addActionGroup(clipActionsOrderLine, "Order % titles:", "#f472b6", [
+            mkBtn("Main", ctx.hasMainSourceSections ? "Sort existing % titles by abc_main section order — clip positions stay fixed" : "No abc_main source sections loaded to order titles by", () => ctx.orderTitlesByMain(), !hasMultiClips || !ctx.hasMainSourceSections, "daw-blue"),
+            mkBtn("Intro to Outro", "Assign % Intro to the first clip, % Outro to the last, and arrange middle % titles in a model-agnostic song order — clip positions stay fixed", () => ctx.orderTitlesIntroToOutro(), !hasMultiClips, "daw-green"),
+            mkBtn("Lyrics input", ctx.hasLyricsSections ? "Assign % titles from the [ ] sections of the connected lyrics input (popup if section count differs; cycles when fewer; clip positions stay fixed)" : "Connect a ComfyUI Text (Multiline) node to the lyrics input with [ ] sections and queue once first", () => ctx.orderTitlesByLyricsInput(), !ctx.hasLyricsSections || !hasClips, "daw-pink"),
+        ]);
+
+        clipActionsBar.append(clipActionsTopLine, clipActionsRandomizeLine, clipActionsOrderLine);
         inner.appendChild(clipActionsBar);
 
         const rankByClipId = {};

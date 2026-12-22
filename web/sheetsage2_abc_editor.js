@@ -17,6 +17,21 @@ import {
 } from "./lib/sections.js";
 import { injectStylesOnce } from "./lib/styles.js";
 import { MiniABCSynth } from "./lib/synth.js";
+import {
+    expandLyricLabelsToCount,
+    normalizeSectionName,
+    orderItemsIntroToOutro,
+    orderLabelsIntroToOutro,
+    randomBarMeta,
+    randomInt,
+    randomizeBarsContents,
+    randomSectionTitle,
+    shuffleVoiceOrChordEvents,
+    shuffledDifferent,
+    sortClipsByBars,
+    sortClipsByMainOrder,
+    sortLabelsByMainOrder,
+} from "./lib/timeline_order.js";
 
 const SEED_CONTROL_OPTIONS = ["fixed", "increment", "decrement", "randomize"];
 const CACHE_MODES = ["ram_and_disk", "ram_only", "disk_only"];
@@ -147,6 +162,9 @@ function defaultState() {
         timeline: [],
         timeline_cleared: false,
         manual_abc_inputs: {},
+        lyrics_input_active: false,
+        lyrics_input_sections: [],
+        randomize_rules: "structured",
     };
 }
 
@@ -287,6 +305,14 @@ app.registerExtension({
                     state.seed_after_generate = "randomize";
                 }
                 state.cache_mode = normalizeCacheMode(state.cache_mode);
+                if (!["structured", "wild"].includes(String(state.randomize_rules || ""))) {
+                    state.randomize_rules = "structured";
+                }
+                if (typeof state.lyrics_input_active !== "boolean") state.lyrics_input_active = false;
+                if (!Array.isArray(state.lyrics_input_sections)) state.lyrics_input_sections = [];
+                else state.lyrics_input_sections = state.lyrics_input_sections
+                    .map((x) => String(x ?? "").trim())
+                    .filter(Boolean);
                 migrateLegacyHeaderFields(state.header, rawIncomingHeader);
                 normalizeNoteMergeHeaderFields(state.header);
             };
@@ -585,6 +611,14 @@ app.registerExtension({
                 if (payload.user_presets) userPresets = payload.user_presets;
                 if (typeof payload.stats?.cache_count === "number") cacheEntryCount = payload.stats.cache_count;
                 else if (typeof payload.stats?.transcription_cache?.total_cached === "number") cacheEntryCount = payload.stats.transcription_cache.total_cached;
+                if (typeof payload.lyrics_input_active === "boolean") {
+                    state.lyrics_input_active = payload.lyrics_input_active;
+                }
+                if (Array.isArray(payload.lyrics_input_sections)) {
+                    state.lyrics_input_sections = payload.lyrics_input_sections
+                        .map((x) => String(x ?? "").trim())
+                        .filter(Boolean);
+                }
 
                 const newSig = payload.sources_sig || "";
                 const shouldAutoReset = Boolean(state.header?.auto_reset_on_new_input ?? true);
@@ -984,6 +1018,479 @@ app.registerExtension({
                 runLivePreview();
             };
 
+            const getClipBarCount = (clip) => {
+                if (Array.isArray(clip?.custom_bars) && clip.custom_bars.length) return clip.custom_bars.length;
+                return (clip?.segments || []).reduce(
+                    (acc, seg) => acc + Math.max(0, Number(seg?.end_bar || 0) - Number(seg?.start_bar || 0)),
+                    0
+                );
+            };
+            const sameRefOrder = (a, b) => a.length === b.length && a.every((x, i) => x === b[i]);
+            const sameLabelOrder = (a, b) => a.length === b.length && a.every((x, i) => x === b[i]);
+            const commitTimelineOrder = (newOrder) => {
+                if (!Array.isArray(newOrder) || newOrder.length !== state.timeline.length) return false;
+                if (sameRefOrder(state.timeline, newOrder)) return false;
+                pushUndo();
+                state.timeline = newOrder;
+                syncWidget();
+                runLivePreview();
+                return true;
+            };
+            const commitTimelineLabels = (newLabels) => {
+                if (!Array.isArray(newLabels) || newLabels.length !== state.timeline.length) return false;
+                const oldLabels = state.timeline.map((c) => c.label);
+                if (sameLabelOrder(oldLabels, newLabels)) return false;
+                pushUndo();
+                state.timeline.forEach((clip, i) => { clip.label = newLabels[i]; });
+                syncWidget();
+                runLivePreview();
+                return true;
+            };
+            const getShuffleTargetIndices = () => {
+                const selected = [];
+                state.timeline.forEach((clip, idx) => {
+                    if (clip?.selected) selected.push(idx);
+                });
+                return selected.length ? selected : state.timeline.map((_, idx) => idx);
+            };
+            const shuffleClipTitles = () => {
+                const idxs = getShuffleTargetIndices();
+                if (idxs.length < 2) return;
+                const labels = idxs.map((idx) => state.timeline[idx].label);
+                const shuffled = shuffledDifferent(labels, (x) => String(x));
+                if (sameLabelOrder(labels, shuffled)) return;
+                pushUndo();
+                idxs.forEach((slot, k) => { state.timeline[slot].label = shuffled[k]; });
+                syncWidget();
+                runLivePreview();
+            };
+            const shuffleClipPositions = () => {
+                const idxs = getShuffleTargetIndices();
+                if (idxs.length < 2) return;
+                const targetClips = idxs.map((idx) => state.timeline[idx]);
+                const shuffled = shuffledDifferent(targetClips, (c) => c);
+                if (sameRefOrder(targetClips, shuffled)) return;
+                pushUndo();
+                idxs.forEach((slot, k) => { state.timeline[slot] = shuffled[k]; });
+                syncWidget();
+                runLivePreview();
+            };
+            const shuffleBothClipsAndTitles = () => {
+                const idxs = getShuffleTargetIndices();
+                if (idxs.length < 2) return;
+                const labels = idxs.map((idx) => state.timeline[idx].label);
+                const targetClips = idxs.map((idx) => state.timeline[idx]);
+                const shuffledLabels = shuffledDifferent(labels, (x) => String(x));
+                const shuffledClips = shuffledDifferent(targetClips, (c) => c);
+                const labelsChanged = !sameLabelOrder(labels, shuffledLabels);
+                const orderChanged = !sameRefOrder(targetClips, shuffledClips);
+                if (!labelsChanged && !orderChanged) return;
+                pushUndo();
+                idxs.forEach((slot, k) => {
+                    state.timeline[slot] = shuffledClips[k];
+                    state.timeline[slot].label = shuffledLabels[k];
+                });
+                syncWidget();
+                runLivePreview();
+            };
+            const shuffleVoiceEvents = async (kindOrKinds) => {
+                const kinds = Array.isArray(kindOrKinds) ? kindOrKinds : [kindOrKinds];
+                const kindLabels = { ins: "instrumental notes", chords: "chords", vocal: "vocal notes" };
+                const pretty = kinds.map((k) => kindLabels[k] || k).join(" + ");
+                const idxs = getShuffleTargetIndices();
+                if (!idxs.length) return;
+                try {
+                    const clipData = await Promise.all(idxs.map(async (idx) => {
+                        const clip = state.timeline[idx];
+                        const clipId = getClipLiveId(clip, idx);
+                        const data = await fetchDawClipBarsById(clipId);
+                        const bars = Array.isArray(data?.bars) ? JSON.parse(JSON.stringify(data.bars)) : [];
+                        return {
+                            id: clipId,
+                            idx,
+                            bars,
+                            originalJson: JSON.stringify(bars),
+                        };
+                    }));
+                    const barsList = clipData.map((cd) => cd.bars);
+                    let anyOk = false;
+                    let anyChanged = false;
+                    for (const kind of kinds) {
+                        const result = shuffleVoiceOrChordEvents(barsList, kind);
+                        if (result.ok) anyOk = true;
+                        if (result.changed) anyChanged = true;
+                    }
+                    if (!anyOk) {
+                        alert(`Need at least 2 ${pretty} events in the target clips to shuffle.`);
+                        return;
+                    }
+                    if (!anyChanged) return;
+                    const changed = clipData.filter((cd) => JSON.stringify(cd.bars) !== cd.originalJson);
+                    if (!changed.length) return;
+                    pushUndo();
+                    for (const cd of changed) {
+                        const liveIdx = state.timeline.findIndex((c, i) => getClipLiveId(c, i) === cd.id);
+                        const live = liveIdx >= 0 ? state.timeline[liveIdx] : state.timeline[cd.idx];
+                        if (!live) continue;
+                        live.custom_bars = JSON.parse(JSON.stringify(cd.bars));
+                        live.remix_pct = 0;
+                        live.mirror = false;
+                        live.transpose = 0;
+                        live.chord_preset = "none";
+                        live.custom_chords = "";
+                    }
+                    state.timeline_cleared = false;
+                    syncWidget();
+                    runLivePreview();
+                } catch (err) {
+                    console.warn(`Shuffle ${pretty} failed:`, err);
+                    alert(`Could not shuffle ${pretty}: ${err?.message || err}`);
+                }
+            };
+            const shuffleEverything = async () => {
+                const idxs = getShuffleTargetIndices();
+                if (!idxs.length) return;
+                try {
+                    const clipData = await Promise.all(idxs.map(async (idx) => {
+                        const clip = state.timeline[idx];
+                        const clipId = getClipLiveId(clip, idx);
+                        const data = await fetchDawClipBarsById(clipId);
+                        const bars = Array.isArray(data?.bars) ? JSON.parse(JSON.stringify(data.bars)) : [];
+                        return { id: clipId, idx, bars, originalJson: JSON.stringify(bars) };
+                    }));
+                    const barsList = clipData.map((cd) => cd.bars);
+                    for (const kind of ["ins", "chords", "vocal"]) {
+                        shuffleVoiceOrChordEvents(barsList, kind);
+                    }
+                    const targetClips = idxs.map((idx) => state.timeline[idx]);
+                    const clipIdByObj = new Map(targetClips.map((clip, k) => [clip, getClipLiveId(clip, idxs[k])]));
+                    const targetLabels = targetClips.map((c) => c.label);
+                    const shuffledLabels = (targetClips.length > 1)
+                        ? shuffledDifferent(targetLabels, (x) => String(x))
+                        : targetLabels.slice();
+                    const shuffledClips = (targetClips.length > 1)
+                        ? shuffledDifferent(targetClips, (c) => c)
+                        : targetClips.slice();
+                    const changedById = new Map();
+                    for (const cd of clipData) {
+                        if (JSON.stringify(cd.bars) !== cd.originalJson) changedById.set(cd.id, cd.bars);
+                    }
+                    pushUndo();
+                    idxs.forEach((slot, k) => {
+                        const clip = shuffledClips[k];
+                        const clipId = clipIdByObj.get(clip);
+                        clip.label = shuffledLabels[k];
+                        if (changedById.has(clipId)) {
+                            clip.custom_bars = JSON.parse(JSON.stringify(changedById.get(clipId)));
+                            clip.remix_pct = 0;
+                            clip.mirror = false;
+                            clip.transpose = 0;
+                            clip.chord_preset = "none";
+                            clip.custom_chords = "";
+                        }
+                        state.timeline[slot] = clip;
+                    });
+                    state.timeline_cleared = false;
+                    syncWidget();
+                    runLivePreview();
+                } catch (err) {
+                    console.warn("Shuffle Everything failed:", err);
+                    alert(`Could not shuffle everything: ${err?.message || err}`);
+                }
+            };
+            const getBlankBarBaseSettings = () => {
+                const hdr = state.header || {};
+                let meterNum = 4;
+                let meterDen = 4;
+                const meterStr = String(hdr.meter || "keep");
+                if (meterStr !== "keep" && meterStr.includes("/")) {
+                    const [mn, md] = meterStr.split("/").map((x) => parseInt(x, 10));
+                    if (Number.isFinite(mn) && mn > 0 && Number.isFinite(md) && md > 0) {
+                        meterNum = mn;
+                        meterDen = md;
+                    }
+                }
+                const key = (hdr.key && hdr.key !== "keep") ? String(hdr.key) : "C";
+                let bpm = 120;
+                const hb = Number(hdr.bpm);
+                if (hdr.bpm_mode === "override" && Number.isFinite(hb)) {
+                    bpm = Math.round(Math.max(20, Math.min(320, hb)));
+                } else if (hdr.bpm_mode === "multiply" && Number.isFinite(hb)) {
+                    const mult = Number(hdr.bpm_mult) || 1;
+                    bpm = Math.round(Math.max(20, Math.min(320, hb * mult)));
+                } else {
+                    const mainBpm = Number(cachedPayload?.sources?.main?.bpm);
+                    if (Number.isFinite(mainBpm) && mainBpm >= 20) bpm = Math.round(mainBpm);
+                    else if (Number.isFinite(hb) && hb >= 20) bpm = Math.round(hb);
+                }
+                return { meter_num: meterNum, meter_den: meterDen, key, bpm };
+            };
+            const makeRandomBlankClip = (wildMeta = null) => {
+                const wild = wildMeta === null ? state.randomize_rules === "wild" : Boolean(wildMeta);
+                const base = getBlankBarBaseSettings();
+                const barCount = randomInt(2, 12);
+                const bars = [];
+                for (let i = 0; i < barCount; i++) {
+                    const meta = randomBarMeta(wild, base);
+                    bars.push({
+                        ...meta,
+                        chords: [],
+                        vocal_notes: [],
+                        ins_notes: [],
+                    });
+                }
+                return {
+                    id: `clip_rand_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
+                    label: randomSectionTitle(),
+                    is_blank: true,
+                    selected: false,
+                    sel_order: 0,
+                    remix_pct: 0,
+                    mirror: false,
+                    transpose: 0,
+                    chord_preset: "none",
+                    custom_chords: "",
+                    custom_bars: bars,
+                };
+            };
+            const buildRandomTimelineClips = (wildMeta = null) => {
+                const count = randomInt(3, 7);
+                const clips = [];
+                for (let i = 0; i < count; i++) clips.push(makeRandomBlankClip(wildMeta));
+                return clips;
+            };
+            const randomizeTitles = () => {
+                const idxs = getShuffleTargetIndices();
+                if (!idxs.length) return;
+                const newLabels = idxs.map((idx) => randomSectionTitle(state.timeline[idx].label));
+                pushUndo();
+                idxs.forEach((slot, k) => { state.timeline[slot].label = newLabels[k]; });
+                syncWidget();
+                runLivePreview();
+            };
+            const randomizeClipsSetup = () => {
+                pushUndo();
+                state.timeline = buildRandomTimelineClips();
+                state.timeline_cleared = false;
+                syncWidget();
+                runLivePreview();
+            };
+            const randomizeBoth = () => {
+                pushUndo();
+                const clips = buildRandomTimelineClips();
+                clips.forEach((clip) => { clip.label = randomSectionTitle(clip.label); });
+                state.timeline = clips;
+                state.timeline_cleared = false;
+                syncWidget();
+                runLivePreview();
+            };
+            const randomizeAllChaos = () => {
+                const wild = state.randomize_rules === "wild";
+                pushUndo();
+                const clips = buildRandomTimelineClips(false);
+                for (const clip of clips) {
+                    randomizeBarsContents(clip.custom_bars, ["ins", "chords", "vocal"], wild);
+                }
+                state.timeline = clips;
+                state.timeline_cleared = false;
+                syncWidget();
+                runLivePreview();
+            };
+            const randomizeClipContents = async (kinds) => {
+                const kindLabels = { ins: "instrumental notes", chords: "chords", vocal: "vocal notes" };
+                const pretty = kinds.map((k) => kindLabels[k] || k).join(" + ");
+                const idxs = getShuffleTargetIndices();
+                if (!idxs.length) return;
+                const wild = state.randomize_rules === "wild";
+                try {
+                    const clipData = await Promise.all(idxs.map(async (idx) => {
+                        const clip = state.timeline[idx];
+                        const clipId = getClipLiveId(clip, idx);
+                        const data = await fetchDawClipBarsById(clipId);
+                        const bars = Array.isArray(data?.bars) ? JSON.parse(JSON.stringify(data.bars)) : [];
+                        return { id: clipId, idx, bars, originalJson: JSON.stringify(bars) };
+                    }));
+                    let totalBars = 0;
+                    for (const cd of clipData) {
+                        if (!cd.bars.length) continue;
+                        totalBars += cd.bars.length;
+                        randomizeBarsContents(cd.bars, kinds, wild);
+                    }
+                    if (!totalBars) {
+                        alert("No clip bars found in the target clips to randomize.");
+                        return;
+                    }
+                    const changed = clipData.filter((cd) => JSON.stringify(cd.bars) !== cd.originalJson);
+                    if (!changed.length) return;
+                    pushUndo();
+                    for (const cd of changed) {
+                        const liveIdx = state.timeline.findIndex((c, i) => getClipLiveId(c, i) === cd.id);
+                        const live = liveIdx >= 0 ? state.timeline[liveIdx] : state.timeline[cd.idx];
+                        if (!live) continue;
+                        live.custom_bars = JSON.parse(JSON.stringify(cd.bars));
+                        live.remix_pct = 0;
+                        live.mirror = false;
+                        live.transpose = 0;
+                        live.chord_preset = "none";
+                        live.custom_chords = "";
+                    }
+                    state.timeline_cleared = false;
+                    syncWidget();
+                    runLivePreview();
+                } catch (err) {
+                    console.warn(`Randomize ${pretty} failed:`, err);
+                    alert(`Could not randomize ${pretty}: ${err?.message || err}`);
+                }
+            };
+            const setRandomizeRules = (value) => {
+                const next = value === "wild" ? "wild" : "structured";
+                if (state.randomize_rules === next) return;
+                state.randomize_rules = next;
+                syncWidget();
+                render();
+            };
+            const getMainSourceSections = () => {
+                const secs = cachedPayload?.sources?.main?.sections;
+                return Array.isArray(secs) ? secs : [];
+            };
+            const orderTimelineByMain = () => {
+                const mainSecs = getMainSourceSections();
+                if (!mainSecs.length || state.timeline.length < 2) return;
+                commitTimelineOrder(sortClipsByMainOrder(state.timeline, mainSecs));
+            };
+            const orderTimelineIntroToOutro = () => {
+                if (state.timeline.length < 2) return;
+                commitTimelineOrder(orderItemsIntroToOutro(state.timeline, (c) => c?.label));
+            };
+            const orderTimelineByBars = (descending) => {
+                if (state.timeline.length < 2) return;
+                commitTimelineOrder(sortClipsByBars(state.timeline, getClipBarCount, descending));
+            };
+            const orderTitlesByMain = () => {
+                const mainLabels = getMainSourceSections().map((s) => s?.label).filter(Boolean);
+                if (!mainLabels.length || state.timeline.length < 2) return;
+                commitTimelineLabels(sortLabelsByMainOrder(state.timeline.map((c) => c.label), mainLabels));
+            };
+            const orderTitlesIntroToOutro = () => {
+                if (state.timeline.length < 2) return;
+                commitTimelineLabels(orderLabelsIntroToOutro(state.timeline.map((c) => c.label)));
+            };
+            const getLyricsInputSections = () => {
+                if (!state.lyrics_input_active || !Array.isArray(state.lyrics_input_sections)) return [];
+                return state.lyrics_input_sections
+                    .map((s) => String(s ?? "").trim())
+                    .filter(Boolean);
+            };
+            const applyLyricsTitleSelection = (selectedRaw) => {
+                const selected = (Array.isArray(selectedRaw) ? selectedRaw : [])
+                    .map((s) => normalizeSectionName(s))
+                    .filter(Boolean);
+                if (!selected.length || !state.timeline.length) return;
+                const labels = expandLyricLabelsToCount(selected, state.timeline.length);
+                commitTimelineLabels(labels);
+            };
+            const openLyricsSectionsPicker = (sections, clipCount) => {
+                const overlay = document.createElement("div");
+                overlay.className = "ss2-lyrics-modal-overlay";
+                const box = document.createElement("div");
+                box.className = "ss2-lyrics-modal";
+
+                const title = document.createElement("div");
+                title.className = "ss2-lyrics-modal-title";
+                title.textContent = `🎤 Lyrics input sections (${sections.length}) — assign % titles to ${clipCount} clip${clipCount === 1 ? "" : "s"}`;
+                box.appendChild(title);
+
+                const moreThanClips = sections.length > clipCount;
+                const hint = document.createElement("div");
+                hint.className = "ss2-lyrics-modal-hint";
+                hint.textContent = moreThanClips
+                    ? `More [ ] sections than clips: choose exactly ${clipCount} section${clipCount === 1 ? "" : "s"} to keep (assignments use lyrics order).`
+                    : `Fewer [ ] sections than clips: choose the section sequence to cycle across all ${clipCount} clip${clipCount === 1 ? "" : "s"} (lyrics order).`;
+                box.appendChild(hint);
+
+                const list = document.createElement("div");
+                list.className = "ss2-lyrics-modal-list";
+                const rows = [];
+                sections.forEach((sec, idx) => {
+                    const row = document.createElement("label");
+                    row.className = "ss2-lyrics-modal-row";
+                    const chk = document.createElement("input");
+                    chk.type = "checkbox";
+                    chk.checked = moreThanClips ? idx < clipCount : true;
+                    const txt = document.createElement("span");
+                    txt.textContent = `[${sec}]`;
+                    row.append(chk, txt);
+                    list.appendChild(row);
+                    rows.push({ chk, sec });
+                });
+                box.appendChild(list);
+
+                const status = document.createElement("div");
+                status.className = "ss2-lyrics-modal-status";
+                box.appendChild(status);
+
+                const footer = document.createElement("div");
+                footer.className = "ss2-lyrics-modal-footer";
+                const cancelBtn = document.createElement("button");
+                cancelBtn.type = "button";
+                cancelBtn.className = "ss2-btn";
+                cancelBtn.textContent = "Cancel";
+                const applyBtn = document.createElement("button");
+                applyBtn.type = "button";
+                applyBtn.className = "ss2-btn primary";
+                applyBtn.textContent = "Apply Titles";
+                footer.append(cancelBtn, applyBtn);
+                box.appendChild(footer);
+                overlay.appendChild(box);
+
+                const selectedSections = () => rows.filter((r) => r.chk.checked).map((r) => r.sec);
+                const updateStatus = () => {
+                    const count = selectedSections().length;
+                    const valid = moreThanClips ? count === clipCount : count > 0;
+                    applyBtn.disabled = !valid;
+                    if (moreThanClips) {
+                        status.textContent = `Selected ${count} / ${clipCount} required`;
+                        status.style.color = valid ? "#86efac" : "#fca5a5";
+                    } else {
+                        status.textContent = count > 0
+                            ? `Selected ${count} section${count === 1 ? "" : "s"} — will cycle to fill ${clipCount} clips`
+                            : "Select at least one section to cycle";
+                        status.style.color = count > 0 ? "#86efac" : "#fca5a5";
+                    }
+                };
+                for (const r of rows) r.chk.onchange = updateStatus;
+                updateStatus();
+
+                const close = () => {
+                    document.removeEventListener("keydown", onKey);
+                    overlay.remove();
+                };
+                const onKey = (e) => {
+                    if (e.key === "Escape") { e.preventDefault(); close(); }
+                };
+                document.addEventListener("keydown", onKey);
+                cancelBtn.onclick = close;
+                overlay.onclick = (e) => { if (e.target === overlay) close(); };
+                applyBtn.onclick = () => {
+                    const selected = selectedSections();
+                    const valid = moreThanClips ? selected.length === clipCount : selected.length > 0;
+                    if (!valid) return;
+                    close();
+                    applyLyricsTitleSelection(selected);
+                };
+                document.body.appendChild(overlay);
+            };
+            const orderTitlesByLyricsInput = () => {
+                const sections = getLyricsInputSections();
+                const clipCount = state.timeline.length;
+                if (!sections.length || clipCount < 1) return;
+                if (sections.length === clipCount) {
+                    applyLyricsTitleSelection(sections);
+                    return;
+                }
+                openLyricsSectionsPicker(sections, clipCount);
+            };
+
             const exportMidi = async () => {
                 const hasAbc = Object.values(cachedAbcInputs || {}).some((v) => v && v.trim());
                 if (!hasAbc && !timelineHasCustomBars()) return;
@@ -1295,6 +1802,11 @@ app.registerExtension({
                     instLyrics: cachedPayload?.inst_lyrics || "",
                     parseCombo: String(state.header?.parse_combo || "all"),
                     noteMergeActive: String(state.header?.note_merge_mode || "off") !== "off",
+                    lyricsInputActive: Boolean(state.lyrics_input_active),
+                    hasLyricsSections: getLyricsInputSections().length > 0,
+                    hasMainSourceSections: Boolean(cachedPayload?.sources?.main?.sections?.length),
+                    randomizeRules: state.randomize_rules === "wild" ? "wild" : "structured",
+                    setRandomizeRules,
                     curMode: String(getWidgetVal("abc_input_transcription_mode", "melody")),
                     tCache: stats.transcription_cache || null,
                     cachedAudioHashes,
@@ -1353,6 +1865,10 @@ app.registerExtension({
                     setOpenSplitClipId: (v) => { openSplitClipId = v; render(); },
                     setLastFocusTarget: (v) => { lastFocusTarget = v; },
                     mergeClipsByIndices, openClipPianoRoll, addGeneratedEndingClip, addBlankClip,
+                    shuffleClipTitles, shuffleClipPositions, shuffleBothClipsAndTitles, shuffleVoiceEvents, shuffleEverything,
+                    randomizeTitles, randomizeClipsSetup, randomizeBoth, randomizeAllChaos, randomizeClipContents,
+                    orderTimelineByMain, orderTimelineIntroToOutro, orderTimelineByBars,
+                    orderTitlesByMain, orderTitlesIntroToOutro, orderTitlesByLyricsInput,
                     togglePlay: async (playBtn) => {
                         if (synth.isPlaying) { synth.stop(() => { activePlayIdx = -1; render(); }); return; }
                         if (document.activeElement && root.contains(document.activeElement)) document.activeElement.blur();
@@ -1578,7 +2094,16 @@ app.registerExtension({
                 syncDynamicAppendInputs(node);
                 syncConnectedOutputsKey();
                 setTimeout(syncConnectedOutputsKey, 0);
+                const lyricsSlot = Array.isArray(node.inputs) ? node.inputs.find((x) => x.name === "lyrics") : null;
+                let lyricsDisconnected = false;
+                if (lyricsSlot && lyricsSlot.link == null && state.lyrics_input_active) {
+                    state.lyrics_input_active = false;
+                    state.lyrics_input_sections = [];
+                    syncWidget();
+                    lyricsDisconnected = true;
+                }
                 render();
+                if (lyricsDisconnected) setTimeout(() => runLivePreview(), 0);
             };
 
             const origConfigure = node.onConfigure;

@@ -6,6 +6,7 @@ import hashlib
 import json
 import math
 import os
+import re
 import threading
 import time
 from typing import Any, Dict, Iterable, List, Optional, Set, Tuple
@@ -305,8 +306,11 @@ def _read_disk_cache_unlocked() -> Dict[str, Dict[str, Any]]:
                 raw = json.load(f)
             if isinstance(raw, dict):
                 for k, v in raw.items():
-                    if isinstance(v, dict) and isinstance(v.get("abc"), str) and v["abc"].strip():
-                        cache[str(k)] = v
+                    if isinstance(v, dict):
+                        if v.get("kind") == "lyrics" and isinstance(v.get("sections"), list):
+                            cache[str(k)] = v
+                        elif isinstance(v.get("abc"), str) and v["abc"].strip():
+                            cache[str(k)] = v
                     elif isinstance(v, str) and v.strip():
                         cache[str(k)] = {"abc": v, "updated_at": 0.0}
         except Exception:
@@ -354,6 +358,63 @@ def _store_abc_cache_unlocked(cache_mode: str, cache_key: str, entry: Dict[str, 
         disk = _read_disk_cache_unlocked()
         disk[cache_key] = entry
         _save_disk_cache_unlocked(disk)
+
+
+_LYRICS_SECTION_RE = re.compile(r"\[([^\[\]\r\n]+)\]")
+
+
+def _extract_lyrics_sections(lyrics_text: str) -> List[str]:
+    """Return bracketed [Section] names found in lyrics text, preserving order/case/repeats."""
+    sections: List[str] = []
+    for match in _LYRICS_SECTION_RE.finditer(str(lyrics_text or "")):
+        tag = match.group(1).strip()
+        if tag:
+            sections.append(tag)
+    return sections
+
+
+def _lookup_lyrics_cache_unlocked(cache_mode: str, cache_key: str) -> Optional[List[str]]:
+    if cache_mode in ("ram_only", "ram_and_disk"):
+        entry = _ABC_RAM_CACHE.get(cache_key)
+        if entry and entry.get("kind") == "lyrics" and isinstance(entry.get("sections"), list):
+            entry["updated_at"] = time.time()
+            return [str(x) for x in entry["sections"]]
+    if cache_mode in ("disk_only", "ram_and_disk"):
+        disk = _read_disk_cache_unlocked()
+        entry = disk.get(cache_key)
+        if entry and entry.get("kind") == "lyrics" and isinstance(entry.get("sections"), list):
+            if cache_mode == "ram_and_disk":
+                _ABC_RAM_CACHE[cache_key] = entry
+                _trim_cache_dict_unlocked(_ABC_RAM_CACHE)
+            return [str(x) for x in entry["sections"]]
+    return None
+
+
+def _resolve_lyrics_sections(lyrics_text: str, cache_mode: str = "ram_only") -> List[str]:
+    """Parse [Section] tags from lyrics input, cached in the same ABC cache store."""
+    text = str(lyrics_text or "")
+    if not text.strip():
+        return []
+    mode = _normalize_cache_mode(cache_mode)
+    lyrics_hash = hashlib.sha256(text.encode("utf-8")).hexdigest()
+    cache_key = f"lyrics::{lyrics_hash}"
+    with _ABC_CACHE_LOCK:
+        cached = _lookup_lyrics_cache_unlocked(mode, cache_key)
+    if cached is not None:
+        return cached
+    sections = _extract_lyrics_sections(text)
+    with _ABC_CACHE_LOCK:
+        _store_abc_cache_unlocked(
+            mode,
+            cache_key,
+            {
+                "kind": "lyrics",
+                "sections": sections,
+                "lyrics_hash": lyrics_hash,
+                "updated_at": time.time(),
+            },
+        )
+    return sections
 
 
 def get_abc_cache_count(cache_mode: Optional[str] = None) -> int:
@@ -997,6 +1058,15 @@ def process_abc_arrangement(
     header["note_merge_chords"] = note_merge_chords
     note_merge_active = note_merge_mode != "off"
 
+    lyrics_input_active = bool(editor_state.get("lyrics_input_active", False))
+    raw_lyrics_sections = editor_state.get("lyrics_input_sections")
+    lyrics_input_sections: List[str] = []
+    if isinstance(raw_lyrics_sections, list):
+        lyrics_input_sections = [
+            str(x).strip() for x in raw_lyrics_sections
+            if str(x or "").strip()
+        ]
+
     eff_global_remix_pct = _resolve_global_remix_pct(header, global_remix_pct)
     eff_remix_mode = _resolve_remix_mode(header, remix_mode)
     eff_length_mode = _resolve_length_mode(header, length_mode)
@@ -1029,6 +1099,8 @@ def process_abc_arrangement(
             "instrumental_abc": "" if want_inst_stem else None,
             "chords_abc": "" if want_chords_stem else None,
             "vocal_abc": "" if want_vocal_stem else None,
+            "lyrics_input_active": lyrics_input_active,
+            "lyrics_input_sections": lyrics_input_sections,
             "stats": {
                 "total_bars": 0,
                 "duration_sec": 0.0,
@@ -1108,6 +1180,8 @@ def process_abc_arrangement(
             "instrumental_abc": "" if want_inst_stem else None,
             "chords_abc": "" if want_chords_stem else None,
             "vocal_abc": "" if want_vocal_stem else None,
+            "lyrics_input_active": lyrics_input_active,
+            "lyrics_input_sections": lyrics_input_sections,
             "stats": {
                 "total_bars": 0,
                 "duration_sec": 0.0,
@@ -1410,7 +1484,10 @@ def process_abc_arrangement(
             emit_chords=emit_chords,
             explicit_z_vocal=explicit_z_vocal,
         )
-        inst_lyrics = build_synced_lyrics(assembled_sections, is_instrumental=is_inst_mode)
+        if lyrics_input_active:
+            inst_lyrics = "\n\n".join(f"[{sec}]" for sec in lyrics_input_sections)
+        else:
+            inst_lyrics = build_synced_lyrics(assembled_sections, is_instrumental=is_inst_mode)
         ok, warnings = validate_abc_dialect(output_abc)
 
     instrumental_abc = ""
@@ -1500,6 +1577,8 @@ def process_abc_arrangement(
         "instrumental_abc": instrumental_abc if want_inst_stem else None,
         "chords_abc": chords_abc if want_chords_stem else None,
         "vocal_abc": vocal_abc if want_vocal_stem else None,
+        "lyrics_input_active": lyrics_input_active,
+        "lyrics_input_sections": lyrics_input_sections,
         "stats": stats,
         "playback": playback,
     }
@@ -2014,6 +2093,7 @@ class SheetSage2ABCEditor:
         optional_inputs: Dict[str, Any] = {
             "audio_encoder": ("AUDIO_ENCODER",),
             "audio_abc_main": ("AUDIO",),
+            "lyrics": ("STRING", {"forceInput": True, "multiline": True}),
         }
         for i in range(1, 10):
             optional_inputs[f"audio_abc_append_{i}"] = ("AUDIO",)
@@ -2057,6 +2137,7 @@ class SheetSage2ABCEditor:
         editor_state_json: str,
         audio_encoder: Optional[Any] = None,
         audio_abc_main: Optional[Any] = None,
+        lyrics: Optional[Any] = None,
         audio_abc_append_1: Optional[Any] = None,
         audio_abc_append_2: Optional[Any] = None,
         audio_abc_append_3: Optional[Any] = None,
@@ -2131,6 +2212,11 @@ class SheetSage2ABCEditor:
         # DAW edits, parse modes, locks, note merging or any other processing.
         raw_audio_abc_main = str(wired_inputs.get("main") or "")
 
+        # Custom lyrics input (native multiline Text node): parse/cache bracketed [ ] sections.
+        lyrics_text = "" if lyrics is None else str(lyrics)
+        lyrics_active = bool(lyrics_text.strip())
+        lyrics_sections = _resolve_lyrics_sections(lyrics_text, cache_mode) if lyrics_active else []
+
         abc_inputs = dict(wired_inputs)
         manual_inputs = editor_state.get("manual_abc_inputs")
         if isinstance(manual_inputs, dict):
@@ -2138,9 +2224,13 @@ class SheetSage2ABCEditor:
                 if not abc_inputs[k].strip() and isinstance(manual_inputs.get(k), str):
                     abc_inputs[k] = manual_inputs[k]
 
+        exec_editor_state = dict(editor_state)
+        exec_editor_state["lyrics_input_active"] = lyrics_active
+        exec_editor_state["lyrics_input_sections"] = lyrics_sections
+
         output_abc, payload, _, _, _, inst_lyrics = process_abc_arrangement(
             abc_inputs=abc_inputs,
-            editor_state=editor_state,
+            editor_state=exec_editor_state,
             seed=seed,
             global_remix_pct=eff_global_remix_pct,
             remix_mode=eff_remix_mode,
@@ -2154,6 +2244,8 @@ class SheetSage2ABCEditor:
         payload["execution_sync"] = True
         payload["requested_outputs"] = sorted(requested_groups)
         payload["abc_passthrough"] = raw_audio_abc_main if want_passthrough else None
+        payload["lyrics_input_active"] = lyrics_active
+        payload["lyrics_input_sections"] = lyrics_sections
 
         out_abc = output_abc if want_main else ""
         out_inst_lyrics = inst_lyrics if want_main else ""
