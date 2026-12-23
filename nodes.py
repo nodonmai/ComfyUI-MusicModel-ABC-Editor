@@ -1152,17 +1152,10 @@ def process_abc_arrangement(
         if raw_blank_clips and not timeline_cleared:
             timeline = raw_blank_clips + timeline
     else:
+        # Preserve the user's existing DAW Timeline exactly as-is (order, BLANK/custom clips,
+        # edits) on both previews and node/workflow execution — never reorder BLANK clips
+        # ahead of others or append source clips to a non-empty user timeline.
         timeline = copy.deepcopy(raw_timeline)
-        if for_execution and raw_blank_clips:
-            other_clips = [c for c in timeline if not (isinstance(c, dict) and c.get("is_blank"))]
-            if other_clips:
-                # On execution, blank-origin clips stay first, followed by the remaining clips (audio-populated ones etc.).
-                timeline = raw_blank_clips + other_clips
-            elif parsed_sources:
-                # Only blank clips exist so far: append clips populated from the audio_abc_* inputs.
-                timeline = raw_blank_clips + _build_default_timeline(parsed_sources, auto_append)
-            else:
-                timeline = raw_blank_clips
 
     # Deliberately deleted/emptied DAW Timeline: do not re-populate it, output an empty arrangement.
     if timeline_cleared and not timeline:

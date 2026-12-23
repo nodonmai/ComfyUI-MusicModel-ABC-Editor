@@ -244,13 +244,29 @@ app.registerExtension({
 
             // Seed + "control after generate" widgets moved into the custom UI.
             const seedW = node.widgets?.find((w) => w.name === "seed");
-            const seedControlW = seedW?.linkedWidgets?.find((w) => w.name === "control_after_generate")
-                || node.widgets?.find((w) => w.name === "control_after_generate");
-            for (const w of [seedW, seedControlW]) {
-                if (!w) continue;
-                w.hidden = true;
-                w.computeSize = () => [0, -4];
+            const isSeedControlWidget = (w) => Boolean(
+                w && w !== seedW && typeof w.name === "string"
+                && (w.name === "control_after_generate" || w.name.endsWith("control_after_generate") || w.name.toLowerCase().includes("control_after_generate"))
+            );
+            let seedControlW = seedW?.linkedWidgets?.find(isSeedControlWidget)
+                || node.widgets?.find(isSeedControlWidget);
+            const refreshSeedControlWidgetRef = () => {
+                let found = Array.isArray(seedW?.linkedWidgets) ? seedW.linkedWidgets.find(isSeedControlWidget) : null;
+                if (!found && Array.isArray(node.widgets)) found = node.widgets.find(isSeedControlWidget);
+                if (found) seedControlW = found;
+                if (seedControlW) {
+                    seedControlW.hidden = true;
+                    seedControlW.computeSize = () => [0, -4];
+                }
+                return seedControlW;
+            };
+            if (seedW) {
+                seedW.hidden = true;
+                seedW.computeSize = () => [0, -4];
             }
+            refreshSeedControlWidgetRef();
+            let committedSeedValue = Number(seedW?.value ?? 42);
+            if (!Number.isFinite(committedSeedValue)) committedSeedValue = 42;
 
             // Hidden widget mirroring which output slots are linked so ComfyUI's
             // cache re-runs the node when output connections change (backend also
@@ -353,6 +369,7 @@ app.registerExtension({
                 const serialized = JSON.stringify(state);
                 stateWidget.value = serialized;
                 if (typeof stateWidget.callback === "function") stateWidget.callback(serialized);
+                syncSeedControlWidget();
             };
 
             const getWidgetVal = (name, fallback) => {
@@ -371,12 +388,17 @@ app.registerExtension({
             };
 
             const getSeedControlMode = () => {
-                const v = String(seedControlW?.value || state.seed_after_generate || "randomize");
+                const v = String(state.seed_after_generate || "randomize");
                 return SEED_CONTROL_OPTIONS.includes(v) ? v : "randomize";
             };
 
             const syncSeedControlWidget = () => {
-                if (seedControlW) seedControlW.value = state.seed_after_generate;
+                const ctrl = refreshSeedControlWidgetRef();
+                if (!ctrl) return;
+                const desired = SEED_CONTROL_OPTIONS.includes(state.seed_after_generate)
+                    ? state.seed_after_generate
+                    : "randomize";
+                if (ctrl.value !== desired) ctrl.value = desired;
             };
             syncSeedControlWidget();
 
@@ -388,6 +410,7 @@ app.registerExtension({
                 const maxSeed = Number(seedW.options?.max ?? 0xFFFFFFFFFFFFFFFF);
                 if (!Number.isFinite(num) || num < 0 || num > maxSeed) return false;
                 const n = Math.trunc(num);
+                committedSeedValue = n;
                 seedW.value = n;
                 if (typeof seedW.callback === "function") seedW.callback(n);
                 const inp = root.querySelector(".ss2-seed-input");
@@ -398,9 +421,10 @@ app.registerExtension({
             const setSeedControlMode = (mode) => {
                 if (!SEED_CONTROL_OPTIONS.includes(mode)) return;
                 state.seed_after_generate = mode;
-                if (seedControlW) {
-                    seedControlW.value = mode;
-                    if (typeof seedControlW.callback === "function") seedControlW.callback(mode);
+                const ctrl = refreshSeedControlWidgetRef();
+                if (ctrl) {
+                    ctrl.value = mode;
+                    if (typeof ctrl.callback === "function") ctrl.callback(mode);
                 }
                 syncWidget();
                 render();
@@ -624,13 +648,11 @@ app.registerExtension({
                 const shouldAutoReset = Boolean(state.header?.auto_reset_on_new_input ?? true);
                 const sigChanged = Boolean(newSig && state.sources_sig && newSig !== state.sources_sig);
                 if (Array.isArray(payload.timeline)) {
-                    const currentHasBlank = Array.isArray(state.timeline) && state.timeline.some((c) => c?.is_blank);
-                    const payloadHasBlank = payload.timeline.some((c) => c?.is_blank);
                     const shouldFillInitial = state.timeline.length === 0 && !state.timeline_cleared;
-                    // Only an actual node execution may re-populate/reorder BLANK clips ahead of
-                    // audio-derived clips; live previews must not undo manual DAW drag/reorder edits.
-                    const execBlankPopulate = Boolean(payload.execution_sync) && (currentHasBlank || payloadHasBlank);
-                    if (shouldFillInitial || (shouldAutoReset && sigChanged) || execBlankPopulate) {
+                    // Only populate an initially empty timeline or auto-reset on a genuinely new
+                    // song input (if enabled). Execution payloads never overwrite/reorder existing
+                    // user DAW clips, BLANK/custom clips, notes/chords, titles, or settings.
+                    if (shouldFillInitial || (shouldAutoReset && sigChanged)) {
                         state.timeline = payload.timeline;
                         if (payload.timeline.length > 0) state.timeline_cleared = false;
                     }
@@ -2113,6 +2135,8 @@ app.registerExtension({
                 syncConnectedOutputsKey();
                 setTimeout(syncConnectedOutputsKey, 0);
                 loadStateFromWidget();
+                const configuredSeed = Number(seedW?.value);
+                if (Number.isFinite(configuredSeed)) committedSeedValue = configuredSeed;
                 syncSeedControlWidget();
                 synth.setInstrument(state.header?.preview_instrument || "piano");
                 cachedAbcInputs = state.manual_abc_inputs || {};
@@ -2138,10 +2162,28 @@ app.registerExtension({
 
             if (seedW) {
                 const origCb = seedW.callback;
-                seedW.callback = function () {
+                seedW.callback = function (value) {
+                    const incoming = Number(value ?? seedW.value);
+                    // ComfyUI's hidden control_after_generate widget may still try to
+                    // randomize/advance the seed (especially when a whole workflow is
+                    // queued). In Fixed mode restore the user's committed seed value
+                    // and do not re-run the live preview / remix with a new seed.
+                    if (state.seed_after_generate === "fixed"
+                        && Number.isFinite(incoming)
+                        && incoming !== committedSeedValue) {
+                        seedW.value = committedSeedValue;
+                        syncSeedControlWidget();
+                        if (typeof origCb === "function") {
+                            try { origCb.call(seedW, committedSeedValue); } catch (_) {}
+                        }
+                        const inp = root?.querySelector?.(".ss2-seed-input");
+                        if (inp && document.activeElement !== inp) inp.value = String(committedSeedValue);
+                        return undefined;
+                    }
                     const resCb = origCb ? origCb.apply(this, arguments) : undefined;
-                    const inp = root.querySelector(".ss2-seed-input");
-                    if (inp && document.activeElement !== inp) inp.value = String(getSeedValue());
+                    if (Number.isFinite(incoming)) committedSeedValue = incoming;
+                    const inp = root?.querySelector?.(".ss2-seed-input");
+                    if (inp && document.activeElement !== inp) inp.value = String(committedSeedValue);
                     runLivePreview();
                     return resCb;
                 };
