@@ -9,7 +9,7 @@ import os
 import re
 import threading
 import time
-from typing import Any, Dict, Iterable, List, Optional, Set, Tuple
+from typing import Any, Dict, Iterable, List, Optional, Sequence, Set, Tuple
 
 from .abc_theory import (
     KEY_DEFS,
@@ -24,6 +24,7 @@ from .abc_theory import (
     build_synced_lyrics,
     choose_auto_unit_denom,
     compute_sections_duration,
+    ensure_trailing_empty_bars,
     estimate_ending_duration,
     extend_sections_to_duration,
     extract_playback_data,
@@ -145,6 +146,36 @@ NOTE_MERGE_MODE_ALIASES: Dict[str, str] = {
     "ins_to_vocal_fill": "ins_to_vocal_fill",
     "vocal_fill_rests": "ins_to_vocal_fill",
 }
+
+
+ENDING_STYLES = ("none", "ring_out", "cadence", "flourish", "ritardando", "fade_out")
+ENDING_STYLE_ALIASES = {
+    "off": "none",
+    "ringout": "ring_out",
+    "ring-out": "ring_out",
+    "ring": "ring_out",
+    "flourish_coda": "flourish",
+    "fade": "fade_out",
+    "fadeout": "fade_out",
+    "fade-out": "fade_out",
+}
+
+
+def _normalize_ending_style(raw: Any, fallback: str = "none") -> str:
+    s = str(raw or "").strip().lower()
+    if s in ENDING_STYLES:
+        return s
+    if s in ENDING_STYLE_ALIASES:
+        return ENDING_STYLE_ALIASES[s]
+    return fallback if fallback in ENDING_STYLES else "none"
+
+
+def _sections_have_music(sections: Sequence[Section]) -> bool:
+    for sec in sections or []:
+        for m in sec.measures:
+            if m.vocal_notes or m.ins_notes or m.chords:
+                return True
+    return False
 
 
 def _normalize_note_merge_mode(raw: Any) -> str:
@@ -1028,6 +1059,7 @@ def process_abc_arrangement(
     audio_hashes: Optional[Dict[str, str]] = None,
     for_execution: bool = False,
     requested_outputs: Optional[Iterable[str]] = None,
+    auto_safe_ending: bool = True,
 ) -> Tuple[str, Dict[str, Any], List[Section], int, str, str]:
     requested_groups = _normalize_requested_outputs(requested_outputs)
     want_main = "main" in requested_groups
@@ -1294,7 +1326,23 @@ def process_abc_arrangement(
         fallback_target_str=target_duration,
     )
     auto_ext_remix = int(header.get("auto_extend_remix_pct", 20) or 0)
-    ending_style = str(header.get("ending_style") or "none")
+
+    # Ending safety: explicit ending style wins; else an existing trailing % outro
+    # clip is left as-is (with a guaranteed silent tail); otherwise automatically
+    # append an ABC Fade Out ending (+ 2 silent tail bars) so songs never end abruptly.
+    explicit_ending_style = _normalize_ending_style(header.get("ending_style"), "none")
+    ending_picker = _normalize_ending_style(header.get("ending_picker"), "flourish")
+    if ending_picker == "none":
+        ending_picker = "flourish"
+    last_sec_is_outro = bool(assembled_sections) and "outro" in (assembled_sections[-1].label or "").lower()
+    auto_ending_applied = False
+    if explicit_ending_style != "none":
+        ending_style = explicit_ending_style
+    elif (not auto_safe_ending) or last_sec_is_outro or not _sections_have_music(assembled_sections):
+        ending_style = "none"
+    else:
+        ending_style = "fade_out"
+        auto_ending_applied = True
 
     do_fit_bars = False
     do_scale_bpm = False
@@ -1357,6 +1405,8 @@ def process_abc_arrangement(
             is_instrumental=is_inst_mode,
             emit_chords=emit_chords,
         )
+    if auto_safe_ending and assembled_sections:
+        assembled_sections = ensure_trailing_empty_bars(assembled_sections, 2)
 
     # Component/stem sections built from the pre-voice-mode snapshot so pure
     # Ins / Chords / Vocal outputs & custom Parse Mode combos stay independent.
@@ -1386,6 +1436,8 @@ def process_abc_arrangement(
                 is_instrumental=("vocal" not in key),
                 emit_chords=("chords" in key),
             )
+        if auto_safe_ending:
+            secs = ensure_trailing_empty_bars(secs, 2)
         secs = _filter_sections_components(secs, key, in_place=True)
         component_section_cache[key] = secs
         return secs
@@ -1543,6 +1595,8 @@ def process_abc_arrangement(
         "parse_combo": parse_combo,
         "note_merge_mode": note_merge_mode,
         "note_merge_chords": note_merge_chords,
+        "ending_style_applied": ending_style,
+        "auto_safe_ending": auto_ending_applied,
         "inst_lock_active": parse_combo == "ins",
         "chords_lock_active": parse_combo == "chords",
         "vocal_lock_active": parse_combo == "vocal",
@@ -1909,7 +1963,7 @@ if HAS_COMFY_SERVER:
         except Exception as exc:
             return web.json_response({"error": f"Invalid JSON: {exc}"}, status=400)
 
-        ending_style = str(body.get("ending_style") or "flourish")
+        ending_style = _normalize_ending_style(body.get("ending_style"), "flourish")
         if ending_style == "none":
             ending_style = "flourish"
 
@@ -1931,9 +1985,29 @@ if HAS_COMFY_SERVER:
             target_duration="auto",
             transcription_mode=_extract_body_transcription_mode(body),
             audio_hashes=body.get("audio_hashes") if isinstance(body.get("audio_hashes"), dict) else None,
+            auto_safe_ending=False,
         )
         if not sections:
-            return web.json_response({"error": "Load at least one section before generating an ending."}, status=400)
+            # Fresh node / blank DAW: synthesize a neutral reference bar from header settings
+            # (or defaults) so an ending clip can still be generated standalone.
+            m_num, m_den = 4, 4
+            meter_str = str(header.get("meter") or "keep")
+            if "/" in meter_str:
+                try:
+                    mn_s, md_s = meter_str.split("/", 1)
+                    m_num = max(1, int(mn_s))
+                    m_den = max(1, int(md_s))
+                except ValueError:
+                    pass
+            key_raw = str(header.get("key") or "keep")
+            ref_key = normalize_key_name(key_raw) if key_raw in KEY_DEFS and key_raw != "keep" else "C"
+            ref_bpm = _resolve_effective_bpm(header, 120)
+            sections = [
+                Section(
+                    label="main",
+                    measures=[Measure(meter_num=m_num, meter_den=m_den, key=ref_key, bpm=ref_bpm)],
+                )
+            ]
 
         ending_parse_combo = _normalize_parse_combo(header.get("parse_combo"))
         ending_note_merge_mode = _normalize_note_merge_mode(header.get("note_merge_mode"))

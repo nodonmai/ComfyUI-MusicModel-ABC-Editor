@@ -29,6 +29,7 @@ export const ENDING_OPTIONS = [
     ["cadence", "Cadence (V7→I)"],
     ["flourish", "Flourish Coda"],
     ["ritardando", "Ritardando Close"],
+    ["fade_out", "Fade Out (Hold + Tail)"],
 ];
 
 export const CHORD_PRESET_OPTIONS = [

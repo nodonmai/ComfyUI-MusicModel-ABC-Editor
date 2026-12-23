@@ -1284,9 +1284,10 @@ def generate_ending_bars(
     new_bars: List[Measure] = []
 
     if ending_style == "ring_out":
-        v_n = [NoteEvent(Fraction(0, 1), half_bar, tonic_voc)] if had_vocal else []
-        i_n = [NoteEvent(Fraction(0, 1), half_bar, tonic_ins)]
+        v_n = [NoteEvent(Fraction(0, 1), bar_q, tonic_voc)] if had_vocal else []
+        i_n = [NoteEvent(Fraction(0, 1), bar_q, tonic_ins)]
         new_bars.append(make_bar(i_sym, i_n, v_n))
+        new_bars.append(make_bar(None, [], []))
         new_bars.append(make_bar(None, [], []))
 
     elif ending_style == "cadence":
@@ -1299,11 +1300,12 @@ def generate_ending_bars(
             NoteEvent(half_bar, bar_q - half_bar, lead_ins),
         ] if bar_q > half_bar else [NoteEvent(Fraction(0, 1), bar_q, lead_ins)]
         b3_i = [NoteEvent(Fraction(0, 1), bar_q, tonic_ins)]
-        b3_v = [NoteEvent(Fraction(0, 1), half_bar, tonic_voc)] if had_vocal else []
+        b3_v = [NoteEvent(Fraction(0, 1), bar_q, tonic_voc)] if had_vocal else []
 
         new_bars.append(make_bar(iv_sym, b1_i, []))
         new_bars.append(make_bar(v7_sym, b2_i, []))
         new_bars.append(make_bar(i_sym, b3_i, b3_v))
+        new_bars.append(make_bar(None, [], []))
         new_bars.append(make_bar(None, [], []))
 
     elif ending_style == "flourish":
@@ -1322,12 +1324,14 @@ def generate_ending_bars(
 
         b1_i = step_seq([fourth_ins, third_ins, fifth_ins, third_ins])
         b2_i = step_seq([fifth_ins, second_ins + 12 if second_ins + 12 <= 84 else fifth_ins, lead_ins, fifth_ins])
-        b3_i = step_seq([tonic_ins, third_ins, fifth_ins, oct_tonic])
-        b3_v = [NoteEvent(Fraction(0, 1), half_bar, tonic_voc)] if had_vocal else []
+        # Land on a full-bar tonic resolution, then two silent tail bars.
+        b3_i = [NoteEvent(Fraction(0, 1), bar_q, tonic_ins)]
+        b3_v = [NoteEvent(Fraction(0, 1), bar_q, tonic_voc)] if had_vocal else []
 
         new_bars.append(make_bar(iv_sym, b1_i, []))
         new_bars.append(make_bar(v7_sym, b2_i, []))
         new_bars.append(make_bar(i_sym, b3_i, b3_v))
+        new_bars.append(make_bar(None, [], []))
         new_bars.append(make_bar(None, [], []))
 
     elif ending_style == "ritardando":
@@ -1351,6 +1355,19 @@ def generate_ending_bars(
         new_bars.append(make_bar(v7_sym, b2_i, []))
         new_bars.append(make_bar(i_sym, b3_i, b3_v))
         new_bars.append(make_bar(None, [], []))
+        new_bars.append(make_bar(None, [], []))
+
+    elif ending_style == "fade_out":
+        # ABC-only fade-out shape: a 2-bar tied tonic sustain (the model's natural
+        # release reads as a fade) followed by two full silent tail bars.
+        b1_i = [NoteEvent(Fraction(0, 1), bar_q, tonic_ins, tied_to_next=True)]
+        b1_v = [NoteEvent(Fraction(0, 1), bar_q, tonic_voc, tied_to_next=True)] if had_vocal else []
+        b2_i = [NoteEvent(Fraction(0, 1), bar_q, tonic_ins, tied_from_prev=True)]
+        b2_v = [NoteEvent(Fraction(0, 1), bar_q, tonic_voc, tied_from_prev=True)] if had_vocal else []
+        new_bars.append(make_bar(i_sym, b1_i, b1_v))
+        new_bars.append(make_bar(i_sym, b2_i, b2_v))
+        new_bars.append(make_bar(None, [], []))
+        new_bars.append(make_bar(None, [], []))
 
     return new_bars
 
@@ -1373,6 +1390,30 @@ def apply_ending_style(
     return out
 
 
+def ensure_trailing_empty_bars(sections: List[Section], min_tail_bars: int = 2) -> List[Section]:
+    """Guarantee an outro section has at least min_tail_bars silent bars at the end."""
+    if not sections or min_tail_bars <= 0:
+        return sections
+    last_sec = sections[-1]
+    if "outro" not in (last_sec.label or "").strip().lower():
+        return sections
+    if not last_sec.measures:
+        last_sec.measures.append(Measure(meter_num=4, meter_den=4, key="C", bpm=120))
+    tail = 0
+    for m in reversed(last_sec.measures):
+        if not m.vocal_notes and not m.ins_notes and not m.chords:
+            tail += 1
+        else:
+            break
+    ref = last_sec.measures[-1]
+    while tail < min_tail_bars:
+        last_sec.measures.append(
+            Measure(meter_num=ref.meter_num, meter_den=ref.meter_den, key=ref.key, bpm=ref.bpm)
+        )
+        tail += 1
+    return sections
+
+
 def estimate_ending_duration(
     sections: Sequence[Section],
     ending_style: str,
@@ -1387,11 +1428,14 @@ def estimate_ending_duration(
             break
     if last_m is None:
         return 0.0
-    n_bars = (
-        2
-        if ending_style == "ring_out"
-        else (4 if ending_style in ("cadence", "flourish", "ritardando") else 0)
-    )
+    n_bars_by_style = {
+        "ring_out": 3,
+        "cadence": 5,
+        "flourish": 5,
+        "ritardando": 5,
+        "fade_out": 4,
+    }
+    n_bars = n_bars_by_style.get(ending_style, 0)
     if n_bars <= 0:
         return 0.0
     sec_per_q = 60.0 / max(20, bpm)
@@ -1659,6 +1703,8 @@ def measures_to_json_bars(measures: Sequence[Measure], bpm_fallback: int = 120) 
                     "offset_q": round(float(n.offset_q), 6),
                     "dur_q": round(float(n.dur_q), 6),
                     "midi": int(n.midi),
+                    **({"tied_from_prev": True} if n.tied_from_prev else {}),
+                    **({"tied_to_next": True} if n.tied_to_next else {}),
                 }
                 for n in m.vocal_notes
             ],
@@ -1667,6 +1713,8 @@ def measures_to_json_bars(measures: Sequence[Measure], bpm_fallback: int = 120) 
                     "offset_q": round(float(n.offset_q), 6),
                     "dur_q": round(float(n.dur_q), 6),
                     "midi": int(n.midi),
+                    **({"tied_from_prev": True} if n.tied_from_prev else {}),
+                    **({"tied_to_next": True} if n.tied_to_next else {}),
                 }
                 for n in m.ins_notes
             ],
@@ -1714,7 +1762,15 @@ def json_bars_to_measures(
                 if dur <= 0:
                     continue
                 midi = max(24, min(108, int(it.get("midi", 60))))
-                res.append(NoteEvent(offset_q=off, dur_q=dur, midi=midi))
+                res.append(
+                    NoteEvent(
+                        offset_q=off,
+                        dur_q=dur,
+                        midi=midi,
+                        tied_from_prev=bool(it.get("tied_from_prev", False)),
+                        tied_to_next=bool(it.get("tied_to_next", False)),
+                    )
+                )
             res.sort(key=lambda x: x.offset_q)
             return res
 

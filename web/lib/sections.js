@@ -1140,7 +1140,8 @@ export function buildSection(secId, idxInOrder, ctx) {
             }
         }
 
-        if (srcEntries.length > 0) {
+        // Ending clip generator — always available (even on a fresh node / blank DAW).
+        {
             const endCol = getSectionColor("outro");
             const endChip = document.createElement("div");
             endChip.className = "ss2-pool-chip";
@@ -1154,6 +1155,7 @@ export function buildSection(secId, idxInOrder, ctx) {
             const endSel = document.createElement("select");
             endSel.className = "ss2-select";
             endSel.style.cssText = "width:auto;font-size:10px;padding:1px 4px;";
+            endSel.title = "Ending style used by + Add Ending. Outputs with no % outro last clip automatically get an ABC Fade Out ending (2-bar tied tonic hold + 2 silent tail bars). Works even on a fresh node / blank timeline using current header meter/key/BPM.";
             const curPick = state.header?.ending_picker || "flourish";
             for (const [ev, elbl] of ENDING_OPTIONS) {
                 const o = document.createElement("option");
@@ -1162,7 +1164,7 @@ export function buildSection(secId, idxInOrder, ctx) {
                 endSel.appendChild(o);
             }
             endSel.onchange = () => { state.header.ending_picker = endSel.value; ctx.syncWidget(); };
-            const addEndBtn = mkBtn("+ Add Ending", "Generate an editable % outro clip and append it", () => ctx.addGeneratedEndingClip(), false, "accent");
+            const addEndBtn = mkBtn("+ Add Ending", "Generate an editable % outro clip and append it (works on fresh/blank timelines; all styles end on a full held tonic bar + 2 silent tail bars)", () => ctx.addGeneratedEndingClip(), false, "accent");
             endChip.append(endTag, endSel, addEndBtn);
             poolWrap.appendChild(endChip);
         }

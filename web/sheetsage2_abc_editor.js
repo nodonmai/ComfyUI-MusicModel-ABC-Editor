@@ -957,17 +957,19 @@ app.registerExtension({
             };
 
             const addGeneratedEndingClip = async () => {
-                if (!Object.values(cachedAbcInputs || {}).some((v) => v && v.trim()) && state.timeline.length === 0) {
-                    alert("Load a song first before generating an ending.");
-                    return;
-                }
                 try {
                     const resp = await api.fetchApi("/sheetsage2_abc_editor/generate_ending_clip", {
                         method: "POST",
                         headers: { "Content-Type": "application/json" },
                         body: JSON.stringify({ ...buildRequestBody(), ending_style: state.header?.ending_picker || "flourish" }),
                     });
-                    if (!resp.ok) return;
+                    if (!resp.ok) {
+                        try {
+                            const errData = await resp.json();
+                            if (errData?.error) alert(errData.error);
+                        } catch (_) {}
+                        return;
+                    }
                     const data = await resp.json();
                     if (Array.isArray(data?.bars) && data.bars.length > 0) {
                         pushUndo();
