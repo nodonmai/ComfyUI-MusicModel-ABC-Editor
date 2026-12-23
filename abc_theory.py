@@ -986,6 +986,69 @@ def serialize_score(
     return "\n".join(lines) + "\n"
 
 
+COMMON_ABC_SECTION_LABELS = (
+    "intro",
+    "verse",
+    "pre-chorus",
+    "chorus",
+    "post-chorus",
+    "bridge",
+    "interlude",
+    "solo",
+    "instrumental",
+    "outro",
+)
+
+_ABC_SPLIT_LABEL_ALIASES = {
+    "prechorus": "pre-chorus",
+    "postchorus": "post-chorus",
+    "inst": "instrumental",
+    "instrumental-only": "instrumental",
+}
+
+
+def split_abc_into_sections(abc_text: str, labels: Sequence[str]) -> str:
+    raw_labels = [str(lbl or "").strip().lower() for lbl in (labels or []) if str(lbl or "").strip()]
+    if len(raw_labels) < 2:
+        raise ValueError("Choose at least two common sections to split into.")
+
+    normalized: List[str] = []
+    for raw in raw_labels:
+        key = re.sub(r"[\s_]+", "-", raw)
+        key = _ABC_SPLIT_LABEL_ALIASES.get(key, key)
+        if key not in COMMON_ABC_SECTION_LABELS:
+            raise ValueError(f"Unsupported section label: {raw!r}")
+        normalized.append(key)
+
+    score = parse_abc(abc_text)
+    if not score.sections:
+        raise ValueError("No sections could be parsed from this ABC.")
+    measures: List[Measure] = []
+    for sec in score.sections:
+        measures.extend(copy.deepcopy(sec.measures))
+    if len(measures) < len(normalized):
+        raise ValueError(
+            f"ABC has only {len(measures)} bar(s), but {len(normalized)} sections were selected — "
+            "choose fewer sections."
+        )
+
+    base, extra = divmod(len(measures), len(normalized))
+    new_sections: List[Section] = []
+    idx = 0
+    for i, label in enumerate(normalized):
+        cnt = base + (1 if i < extra else 0)
+        new_sections.append(Section(label=label, measures=measures[idx:idx + cnt]))
+        idx += cnt
+
+    return serialize_score(
+        new_sections,
+        tune_index=score.tune_index,
+        title=score.title,
+        unit_denom=score.unit_denom,
+        bpm=score.bpm,
+    )
+
+
 def choose_auto_unit_denom(sections: List[Section], fallback: int = 32) -> int:
     min_step = Fraction(1, 1)
     found = False

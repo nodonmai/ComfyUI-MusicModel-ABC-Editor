@@ -41,6 +41,7 @@ from .abc_theory import (
     semitone_delta_between_keys,
     serialize_score,
     snap_measures_harmony,
+    split_abc_into_sections,
     summarize_score_for_ui,
     transpose_measure,
     validate_abc_dialect,
@@ -54,7 +55,7 @@ from .chord_presets import (
     load_user_presets,
     save_user_preset,
 )
-from .midi_io import export_sections_to_midi_bytes, midi_bytes_to_score
+from .midi_io import export_sections_to_midi_bytes, inspect_midi_bytes, midi_bytes_to_score
 
 try:
     from aiohttp import web
@@ -1759,6 +1760,33 @@ if HAS_COMFY_SERVER:
         except Exception as exc:
             return web.json_response({"valid": False, "error": f"Invalid ABC: {exc}"}, status=400)
 
+    @PromptServer.instance.routes.post("/sheetsage2_abc_editor/split_abc_sections")
+    async def split_abc_sections_route(request: web.Request) -> web.Response:
+        try:
+            body = await request.json()
+        except Exception as exc:
+            return web.json_response({"error": f"Invalid JSON: {exc}"}, status=400)
+        try:
+            abc_text = str(body.get("abc_text") or "").strip()
+            if not abc_text:
+                return web.json_response({"error": "ABC text is empty."}, status=400)
+            labels = body.get("labels") if isinstance(body.get("labels"), list) else []
+            split_abc = split_abc_into_sections(abc_text, labels)
+            parsed = parse_abc(split_abc)
+            ok, warnings = validate_abc_dialect(split_abc)
+            if not ok:
+                joined = "; ".join(warnings[:3]) if warnings else "validation failed"
+                return web.json_response({"error": f"Auto-split produced invalid ABC: {joined}"}, status=400)
+            return web.json_response({
+                "abc_text": split_abc,
+                "labels": [sec.label for sec in parsed.sections],
+                "sections": len(parsed.sections),
+                "bars": sum(len(sec.measures) for sec in parsed.sections),
+                "warnings": warnings,
+            })
+        except Exception as exc:
+            return web.json_response({"error": f"Could not split ABC sections: {exc}"}, status=400)
+
     @PromptServer.instance.routes.get("/sheetsage2_abc_editor/chord_presets")
     async def get_chord_presets_route(request: web.Request) -> web.Response:
         return web.json_response({"user_presets": load_user_presets()})
@@ -1933,6 +1961,24 @@ if HAS_COMFY_SERVER:
             headers={"Content-Disposition": f'attachment; filename="{safe_name}.mid"'},
         )
 
+    @PromptServer.instance.routes.post("/sheetsage2_abc_editor/inspect_midi")
+    async def inspect_midi_editor(request: web.Request) -> web.Response:
+        try:
+            body = await request.json()
+            midi_b64 = str(body.get("midi_b64") or "")
+            if not midi_b64:
+                return web.json_response({"error": "No MIDI file data received."}, status=400)
+            filename = str(body.get("filename") or "Imported MIDI").rsplit(".", 1)[0]
+            midi_bytes = base64.b64decode(midi_b64)
+            info = inspect_midi_bytes(midi_bytes)
+            tracks = info.get("tracks") or []
+            if not tracks or not any(int(t.get("note_count") or 0) > 0 for t in tracks):
+                return web.json_response({"error": "No melodic instrument tracks with notes found in this MIDI."}, status=400)
+            info["fallback_title"] = filename
+            return web.json_response(info)
+        except Exception as exc:
+            return web.json_response({"error": f"Failed to inspect MIDI: {exc}"}, status=400)
+
     @PromptServer.instance.routes.post("/sheetsage2_abc_editor/import_midi")
     async def import_midi_editor(request: web.Request) -> web.Response:
         try:
@@ -1940,7 +1986,8 @@ if HAS_COMFY_SERVER:
             midi_b64 = str(body.get("midi_b64") or "")
             filename = str(body.get("filename") or "Imported MIDI").rsplit(".", 1)[0]
             midi_bytes = base64.b64decode(midi_b64)
-            score = midi_bytes_to_score(midi_bytes, title_fallback=filename)
+            options = body.get("options") if isinstance(body.get("options"), dict) else None
+            score = midi_bytes_to_score(midi_bytes, title_fallback=filename, options=options)
             abc_text = serialize_score(
                 score.sections,
                 tune_index=1,

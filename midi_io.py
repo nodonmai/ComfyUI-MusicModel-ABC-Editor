@@ -237,7 +237,7 @@ def _flatten_to_monophonic_bar_notes(
     return out
 
 
-def midi_bytes_to_score(midi_bytes: bytes, title_fallback: str = "Imported MIDI") -> ParsedScore:
+def _parse_midi_file(midi_bytes: bytes) -> Dict[str, Any]:
     if len(midi_bytes) < 14 or midi_bytes[:4] != b"MThd":
         raise ValueError("Invalid MIDI file: missing MThd header.")
 
@@ -246,7 +246,7 @@ def midi_bytes_to_score(midi_bytes: bytes, title_fallback: str = "Imported MIDI"
     ppq = 480 if (division & 0x8000) else max(1, division)
 
     pos = 8 + hdr_len
-    tracks_notes: List[Dict[str, Any]] = []
+    tracks: List[Dict[str, Any]] = []
     tempo_events: List[Tuple[int, int]] = []
     meter_events: List[Tuple[int, int, int]] = []
     key_events: List[Tuple[int, str]] = []
@@ -270,6 +270,7 @@ def midi_bytes_to_score(midi_bytes: bytes, title_fallback: str = "Imported MIDI"
         trk_name = ""
         open_notes: Dict[Tuple[int, int], Tuple[int, int]] = {}
         finished_notes: List[Tuple[int, int, int, int]] = []
+        percussion_note_count = 0
 
         p = trk_start
         while p < trk_end:
@@ -335,6 +336,8 @@ def midi_bytes_to_score(midi_bytes: bytes, title_fallback: str = "Imported MIDI"
                     d2 = midi_bytes[p + 1]
                     p += 2
                     if ch == 9:
+                        if msg_type == 0x90 and d2 > 0:
+                            percussion_note_count += 1
                         continue
                     if msg_type == 0x90 and d2 > 0:
                         key_nc = (ch, d1)
@@ -354,13 +357,205 @@ def midi_bytes_to_score(midi_bytes: bytes, title_fallback: str = "Imported MIDI"
             finished_notes.append((st, max(st + ppq // 4, cur_tick), pitch, ch))
 
         if finished_notes:
-            tracks_notes.append({"idx": t_idx, "name": trk_name.lower(), "notes": finished_notes})
+            by_ch: Dict[int, List[Tuple[int, int, int, int]]] = {}
+            for note in finished_notes:
+                by_ch.setdefault(int(note[3]), []).append(note)
+            multi_ch = len(by_ch) > 1
+            for ch in sorted(by_ch):
+                base_nm = trk_name or f"Track {t_idx + 1}"
+                suffix = f" [ch {ch + 1}]" if multi_ch else ""
+                tracks.append({
+                    "idx": len(tracks),
+                    "name": f"{base_nm}{suffix}",
+                    "notes": by_ch[ch],
+                    "percussion_note_count": 0,
+                })
+        if percussion_note_count:
+            if trk_name:
+                perc_name = f"{trk_name} [drums]" if finished_notes else trk_name
+            else:
+                perc_name = f"Track {t_idx + 1} [drums]" if finished_notes else "Percussion"
+            tracks.append({
+                "idx": len(tracks),
+                "name": perc_name,
+                "notes": [],
+                "percussion_note_count": percussion_note_count,
+            })
+
+    return {
+        "ppq": ppq,
+        "tracks": tracks,
+        "tempo_events": tempo_events,
+        "meter_events": meter_events,
+        "key_events": key_events,
+        "marker_events": marker_events,
+        "title": parsed_title,
+    }
+
+
+def _midi_tick_to_q(tick: int, ppq: int) -> Fraction:
+    return Fraction(max(0, int(round((tick / ppq) * 4.0))), 4)
+
+
+def _midi_track_q_notes(tr: Dict[str, Any], ppq: int) -> List[Tuple[Fraction, Fraction, int]]:
+    out: List[Tuple[Fraction, Fraction, int]] = []
+    for st, et, pitch, _ch in tr.get("notes") or []:
+        sq = _midi_tick_to_q(st, ppq)
+        eq = _midi_tick_to_q(et, ppq)
+        if eq <= sq:
+            eq = sq + Fraction(1, 4)
+        out.append((sq, eq - sq, pitch))
+    return out
+
+
+def _normalize_midi_track_role(raw: Any) -> str:
+    s = str(raw or "").strip().lower()
+    if s in ("ins", "inst", "instrumental", "melody", "lead", "instrument"):
+        return "ins"
+    if s in ("vocal", "voice", "vocals", "vox"):
+        return "vocal"
+    if s in ("chord", "chords", "harmony", "harmonies"):
+        return "chords"
+    return "ignore"
+
+
+def inspect_midi_bytes(midi_bytes: bytes) -> Dict[str, Any]:
+    parsed = _parse_midi_file(midi_bytes)
+    ppq = parsed["ppq"]
+    tempo_events = parsed["tempo_events"]
+    meter_events = parsed["meter_events"]
+    key_events = parsed["key_events"]
+    marker_events = parsed["marker_events"]
+    raw_tracks = parsed["tracks"]
+
+    init_bpm = tempo_events[0][1] if tempo_events else 120
+    init_meter = (meter_events[0][1], meter_events[0][2]) if meter_events else (4, 4)
+    all_q_notes: List[Tuple[Fraction, Fraction, int]] = []
+    for tr in raw_tracks:
+        all_q_notes.extend(_midi_track_q_notes(tr, ppq))
+
+    if key_events:
+        init_key = key_events[0][1]
+    else:
+        init_key = _detect_key_from_midis([(p, float(d)) for _, d, p in all_q_notes])
+
+    max_q = Fraction(4, 1)
+    for sq, dq, _ in all_q_notes:
+        if sq + dq > max_q:
+            max_q = sq + dq
+    bar_len_q = Fraction(init_meter[0] * 4, init_meter[1])
+    num_bars = max(1, int(math.ceil(float(max_q / bar_len_q))))
+
+    track_infos: List[Dict[str, Any]] = []
+    for tr in raw_tracks:
+        notes = tr.get("notes") or []
+        perc_count = int(tr.get("percussion_note_count") or 0)
+        if not notes and perc_count <= 0:
+            continue
+        channels = sorted({int(ch) for _, _, _, ch in notes})
+        name = str(tr.get("name") or "").strip() or f"Track {tr['idx'] + 1}"
+        nm = name.lower()
+        if notes:
+            pitches = [int(pitch) for _, _, pitch, _ in notes]
+            pitch_min = min(pitches)
+            pitch_max = max(pitches)
+            avg_pitch = round(sum(pitches) / len(pitches), 2)
+            onset_counts: Dict[int, int] = {}
+            for st, _, _, _ in notes:
+                onset_counts[st] = onset_counts.get(st, 0) + 1
+            avg_poly = round(len(notes) / max(1, len(onset_counts)), 2)
+            sweep: List[Tuple[int, int]] = []
+            for st, et, _, _ in notes:
+                sweep.append((st, 1))
+                sweep.append((et, -1))
+            sweep.sort(key=lambda x: (x[0], x[1]))
+            cur_poly = max_poly = 0
+            for _, delta in sweep:
+                cur_poly += delta
+                if cur_poly > max_poly:
+                    max_poly = cur_poly
+        else:
+            pitch_min = pitch_max = None
+            avg_pitch = None
+            avg_poly = 0.0
+            max_poly = 0
+
+        if not notes:
+            role = "ignore"
+            reason = "Percussion-only track (channel 10 / drums) — skipped in ABC lanes."
+        elif any(k in nm for k in ("vocal", "voice", "vox", "sing", "lyric")):
+            role = "vocal"
+            reason = "Track name suggests a vocal melody."
+        elif any(k in nm for k in ("chord", "harmony", "pad", "str", "organ", "comp")):
+            role = "chords"
+            reason = "Track name suggests chord/harmony material — used for chord symbols."
+        elif any(k in nm for k in ("drum", "perc", "kit", "snare", "kick", "hat")):
+            role = "ignore"
+            reason = "Track name suggests percussion/housekeeping."
+        elif any(k in nm for k in ("ins", "inst", "melody", "lead", "piano", "guitar", "synth", "flute", "bass")):
+            role = "ins"
+            reason = "Track name suggests an instrumental/melodic line."
+        elif avg_poly >= 1.8:
+            role = "chords"
+            reason = f"Polyphonic material ({avg_poly} notes/onset) — better suited for chord symbols."
+        else:
+            role = "ins"
+            reason = "Monophonic/melodic material — suitable for the Instrumental lane."
+
+        track_infos.append({
+            "idx": int(tr["idx"]),
+            "name": name,
+            "note_count": len(notes),
+            "percussion_note_count": perc_count,
+            "is_percussion_only": len(notes) == 0 and perc_count > 0,
+            "channels": channels,
+            "pitch_min": pitch_min,
+            "pitch_max": pitch_max,
+            "avg_pitch": avg_pitch,
+            "avg_polyphony": avg_poly,
+            "max_polyphony": max_poly,
+            "suggested_role": role,
+            "role_reason": reason,
+        })
+
+    return {
+        "title": parsed["title"],
+        "bpm": init_bpm,
+        "meter": f"{init_meter[0]}/{init_meter[1]}",
+        "meter_num": init_meter[0],
+        "meter_den": init_meter[1],
+        "key": init_key,
+        "bars": num_bars,
+        "duration_sec": round(float(max_q) * 60.0 / max(1, init_bpm), 2),
+        "marker_count": len(marker_events),
+        "track_count": len(track_infos),
+        "tracks": track_infos,
+    }
+
+
+def midi_bytes_to_score(
+    midi_bytes: bytes,
+    title_fallback: str = "Imported MIDI",
+    options: Optional[Dict[str, Any]] = None,
+) -> ParsedScore:
+    parsed = _parse_midi_file(midi_bytes)
+    ppq = parsed["ppq"]
+    raw_tracks = parsed["tracks"]
+    tempo_events = parsed["tempo_events"]
+    meter_events = parsed["meter_events"]
+    key_events = parsed["key_events"]
+    marker_events = parsed["marker_events"]
+    parsed_title = parsed["title"]
+
+    track_by_idx = {int(tr["idx"]): tr for tr in raw_tracks if tr.get("notes")}
+    if not track_by_idx:
+        raise ValueError("No melodic notes found in this MIDI file (only percussion or empty tracks).")
 
     init_bpm = tempo_events[0][1] if tempo_events else 120
     init_meter = (meter_events[0][1], meter_events[0][2]) if meter_events else (4, 4)
 
     def tick_to_q(t: int) -> Fraction:
-        return Fraction(max(0, int(round((t / ppq) * 4.0))), 4)
+        return _midi_tick_to_q(t, ppq)
 
     def dur_to_q(s_t: int, e_t: int) -> Tuple[Fraction, Fraction]:
         sq = tick_to_q(s_t)
@@ -369,15 +564,46 @@ def midi_bytes_to_score(midi_bytes: bytes, title_fallback: str = "Imported MIDI"
             eq = sq + Fraction(1, 4)
         return sq, eq - sq
 
+    explicit_tracks_opt = isinstance(options, dict) and isinstance(options.get("tracks"), list)
+    merge_mode = str((options or {}).get("merge_mode") or "separate").strip().lower() if isinstance(options, dict) else "separate"
+    infer_chords = bool(options.get("infer_chords", True)) if isinstance(options, dict) else True
+
     vocal_raw: List[Tuple[Fraction, Fraction, int]] = []
     ins_raw: List[Tuple[Fraction, Fraction, int]] = []
     chord_raw: List[Tuple[Fraction, Fraction, int]] = []
 
-    if tracks_notes:
+    if explicit_tracks_opt:
+        selected_roles: Dict[int, str] = {}
+        for item in options.get("tracks") or []:
+            if not isinstance(item, dict):
+                continue
+            try:
+                idx = int(item.get("idx"))
+            except (TypeError, ValueError):
+                continue
+            role = _normalize_midi_track_role(item.get("role"))
+            if role != "ignore" and idx in track_by_idx:
+                selected_roles[idx] = role
+        if not selected_roles:
+            raise ValueError("No MIDI tracks were selected for import.")
+        if merge_mode == "merge":
+            for idx in selected_roles:
+                ins_raw.extend(_midi_track_q_notes(track_by_idx[idx], ppq))
+        else:
+            for idx, role in selected_roles.items():
+                q_notes = _midi_track_q_notes(track_by_idx[idx], ppq)
+                if role == "vocal":
+                    vocal_raw.extend(q_notes)
+                elif role == "chords":
+                    chord_raw.extend(q_notes)
+                else:
+                    ins_raw.extend(q_notes)
+    else:
+        # Legacy auto-classification (keeps direct midi_bytes_to_score callers working).
         used_indices = set()
-        for tr in tracks_notes:
-            nm = tr["name"]
-            q_list = [(*dur_to_q(st, et), pitch) for st, et, pitch, _ in tr["notes"]]
+        for tr in track_by_idx.values():
+            nm = str(tr.get("name") or "").lower()
+            q_list = _midi_track_q_notes(tr, ppq)
             if any(k in nm for k in ("vocal", "voice", "vox", "sing", "lyric")):
                 vocal_raw.extend(q_list)
                 used_indices.add(tr["idx"])
@@ -388,9 +614,9 @@ def midi_bytes_to_score(midi_bytes: bytes, title_fallback: str = "Imported MIDI"
                 ins_raw.extend(q_list)
                 used_indices.add(tr["idx"])
 
-        remaining = [tr for tr in tracks_notes if tr["idx"] not in used_indices]
+        remaining = [tr for tr in track_by_idx.values() if tr["idx"] not in used_indices]
         for tr in remaining:
-            q_list = [(*dur_to_q(st, et), pitch) for st, et, pitch, _ in tr["notes"]]
+            q_list = _midi_track_q_notes(tr, ppq)
             onsets: Dict[Fraction, int] = {}
             for sq, _, _ in q_list:
                 onsets[sq] = onsets.get(sq, 0) + 1
@@ -403,14 +629,18 @@ def midi_bytes_to_score(midi_bytes: bytes, title_fallback: str = "Imported MIDI"
                     ins_raw.extend(q_list)
             elif avg_pitch >= 54 and not ins_raw:
                 ins_raw.extend(q_list)
-            elif not vocal_raw and avg_pitch >= 55 and len(tracks_notes) >= 2:
+            elif not vocal_raw and avg_pitch >= 55 and len(track_by_idx) >= 2:
                 vocal_raw.extend(q_list)
             else:
                 chord_raw.extend(q_list)
 
-        if not ins_raw and not vocal_raw and tracks_notes:
-            ins_raw = [(*dur_to_q(st, et), pitch) for st, et, pitch, _ in tracks_notes[0]["notes"]]
+        if not ins_raw and not vocal_raw and track_by_idx:
+            first_tr = next(iter(track_by_idx.values()))
+            ins_raw = _midi_track_q_notes(first_tr, ppq)
             chord_raw = list(ins_raw)
+
+    if not vocal_raw and not ins_raw and not chord_raw:
+        raise ValueError("No notes found in the selected MIDI tracks.")
 
     all_weighted = [(p, float(d)) for _, d, p in (vocal_raw + ins_raw + chord_raw)]
     init_key = key_events[0][1] if key_events else _detect_key_from_midis(all_weighted)
@@ -430,16 +660,22 @@ def midi_bytes_to_score(midi_bytes: bytes, title_fallback: str = "Imported MIDI"
     for sq, dq, pitch in vocal_raw:
         b_idx = min(num_bars - 1, int(sq / bar_len_q))
         v_by_bar[b_idx].append((sq - b_idx * bar_len_q, dq, pitch))
-        c_by_bar[b_idx][pitch % 12] = c_by_bar[b_idx].get(pitch % 12, 0.0) + float(dq) * 0.5
 
     for sq, dq, pitch in ins_raw:
         b_idx = min(num_bars - 1, int(sq / bar_len_q))
         i_by_bar[b_idx].append((sq - b_idx * bar_len_q, dq, pitch))
-        c_by_bar[b_idx][pitch % 12] = c_by_bar[b_idx].get(pitch % 12, 0.0) + float(dq) * 0.7
 
-    for sq, dq, pitch in chord_raw:
-        b_idx = min(num_bars - 1, int(sq / bar_len_q))
-        c_by_bar[b_idx][pitch % 12] = c_by_bar[b_idx].get(pitch % 12, 0.0) + float(dq) * 1.5
+    if chord_raw:
+        for sq, dq, pitch in chord_raw:
+            b_idx = min(num_bars - 1, int(sq / bar_len_q))
+            c_by_bar[b_idx][pitch % 12] = c_by_bar[b_idx].get(pitch % 12, 0.0) + float(dq) * 1.0
+    elif infer_chords:
+        for sq, dq, pitch in vocal_raw:
+            b_idx = min(num_bars - 1, int(sq / bar_len_q))
+            c_by_bar[b_idx][pitch % 12] = c_by_bar[b_idx].get(pitch % 12, 0.0) + float(dq) * 0.5
+        for sq, dq, pitch in ins_raw:
+            b_idx = min(num_bars - 1, int(sq / bar_len_q))
+            c_by_bar[b_idx][pitch % 12] = c_by_bar[b_idx].get(pitch % 12, 0.0) + float(dq) * 0.7
 
     measures: List[Measure] = []
     for b_idx in range(num_bars):

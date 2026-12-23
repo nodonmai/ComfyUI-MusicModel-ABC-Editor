@@ -322,6 +322,18 @@ export function buildSection(secId, idxInOrder, ctx) {
         dawAbcBtn.title = "Show/hide the ABC after current changes in DAW and other settings";
         dawAbcBtn.onclick = () => ctx.toggleDawAbcDrawer();
 
+        const importAbcBtn = document.createElement("button");
+        importAbcBtn.className = "ss2-btn";
+        importAbcBtn.textContent = "📂 Import ABC";
+        importAbcBtn.title = "Import a .abc or .txt ABC file, validate it, optionally auto-split a single-section ABC into common sections, and load it into Main or the Source Sections Pool";
+        importAbcBtn.onclick = () => ctx.importAbcFile();
+
+        const exportAbcBtn = document.createElement("button");
+        exportAbcBtn.className = "ss2-btn";
+        exportAbcBtn.textContent = "💾 Export ABC";
+        exportAbcBtn.title = "Export the current DAW ABC output as a .abc or .txt file";
+        exportAbcBtn.onclick = () => ctx.exportAbc();
+
         const midiImpBtn = document.createElement("button");
         midiImpBtn.className = "ss2-btn";
         midiImpBtn.textContent = "📂 Import MIDI";
@@ -335,7 +347,7 @@ export function buildSection(secId, idxInOrder, ctx) {
         midiExpBtn.disabled = !(stats.total_bars > 0);
         midiExpBtn.onclick = () => ctx.exportMidi();
 
-        row.append(manualBtn, dawAbcBtn, midiImpBtn, midiExpBtn);
+        row.append(manualBtn, dawAbcBtn, importAbcBtn, exportAbcBtn, midiImpBtn, midiExpBtn);
         panel.appendChild(row);
         return panel;
     }

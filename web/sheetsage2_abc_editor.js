@@ -16,7 +16,7 @@ import {
     normalizeLayout,
 } from "./lib/sections.js";
 import { injectStylesOnce } from "./lib/styles.js";
-import { MiniABCSynth } from "./lib/synth.js";
+import { MiniABCSynth, SECTION_COLORS, SECTION_LABELS } from "./lib/synth.js";
 import {
     expandLyricLabelsToCount,
     normalizeSectionName,
@@ -1516,6 +1516,425 @@ app.registerExtension({
                 openLyricsSectionsPicker(sections, clipCount);
             };
 
+            const getNextFreeAppendSlot = () => {
+                for (let k = 1; k <= 9; k++) {
+                    const slot = `append_${k}`;
+                    if (!String(cachedAbcInputs?.[slot] || "").trim() && !String(state.manual_abc_inputs?.[slot] || "").trim()) return slot;
+                }
+                return null;
+            };
+
+            const createModalShell = (titleText, hintText = "") => {
+                const overlay = document.createElement("div");
+                overlay.className = "ss2-lyrics-modal-overlay";
+                const box = document.createElement("div");
+                box.className = "ss2-lyrics-modal ss2-import-modal";
+                const title = document.createElement("div");
+                title.className = "ss2-lyrics-modal-title";
+                title.textContent = titleText;
+                const hint = document.createElement("div");
+                hint.className = "ss2-lyrics-modal-hint";
+                hint.textContent = hintText;
+                box.append(title, hint);
+                overlay.appendChild(box);
+                const onKey = (e) => {
+                    if (e.key === "Escape") { e.preventDefault(); close(); }
+                };
+                const close = () => {
+                    document.removeEventListener("keydown", onKey);
+                    overlay.remove();
+                };
+                document.addEventListener("keydown", onKey);
+                overlay.onclick = (e) => { if (e.target === overlay) close(); };
+                document.body.appendChild(overlay);
+                return { overlay, box, hint, close };
+            };
+
+            const renderImportTargetPicker = () => {
+                const sec = document.createElement("div");
+                sec.className = "ss2-import-section";
+                const ttl = document.createElement("div");
+                ttl.className = "ss2-import-section-title";
+                ttl.textContent = "Import into";
+                sec.appendChild(ttl);
+                const row = document.createElement("div");
+                row.className = "ss2-import-radio-row";
+                const groupName = `ss2-import-target-${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+                const mainHasContent = Boolean(String(cachedAbcInputs?.main || "").trim() || String(state.manual_abc_inputs?.main || "").trim());
+                const freeSlot = getNextFreeAppendSlot();
+                const mkRadio = (labelText, checked, disabled, noteText) => {
+                    const lbl = document.createElement("label");
+                    const input = document.createElement("input");
+                    input.type = "radio";
+                    input.name = groupName;
+                    input.checked = checked;
+                    input.disabled = disabled;
+                    const txt = document.createElement("span");
+                    txt.textContent = labelText;
+                    lbl.append(input, txt);
+                    if (noteText) {
+                        const note = document.createElement("span");
+                        note.className = "ss2-import-radio-note";
+                        note.textContent = noteText;
+                        lbl.appendChild(note);
+                    }
+                    row.appendChild(lbl);
+                    return input;
+                };
+                const defaultUseMain = !mainHasContent || !freeSlot;
+                const mainRadio = mkRadio("Main ABC", defaultUseMain, false, mainHasContent ? "(replace existing Main + reset timeline)" : "(empty)");
+                const poolRadio = mkRadio(
+                    freeSlot ? `Source Sections Pool (audio_abc_${freeSlot})` : "Source Sections Pool (append_1..9 full)",
+                    !defaultUseMain,
+                    !freeSlot
+                );
+                sec.appendChild(row);
+                return {
+                    el: sec,
+                    getValue: () => (poolRadio.checked && freeSlot ? freeSlot : "main"),
+                };
+            };
+
+            const openAbcImportModal = ({ rawText, filename, validation }) => {
+                const barsNum = Math.max(1, Number(validation.bars) || 1);
+                const sectionsNum = Math.max(1, Number(validation.sections) || 1);
+                const { box, close } = createModalShell(
+                    `📂 Import ABC — ${filename}`,
+                    `✓ Valid ABC · ${sectionsNum} section${sectionsNum === 1 ? "" : "s"} · ${barsNum} bar${barsNum === 1 ? "" : "s"} · Key ${validation.key || "?"} · ${validation.bpm || "?"} BPM`
+                );
+                const targetPicker = renderImportTargetPicker();
+                box.appendChild(targetPicker.el);
+
+                const statusEl = document.createElement("div");
+                statusEl.className = "ss2-lyrics-modal-status";
+                const setStatus = (kind, text) => {
+                    statusEl.textContent = text || "";
+                    statusEl.style.color = kind === "error" ? "#fca5a5" : kind === "ok" ? "#86efac" : "#93c5fd";
+                };
+
+                const footer = document.createElement("div");
+                footer.className = "ss2-lyrics-modal-footer";
+                const cancelBtn = document.createElement("button");
+                cancelBtn.type = "button";
+                cancelBtn.className = "ss2-btn";
+                cancelBtn.textContent = "Cancel";
+                const importBtn = document.createElement("button");
+                importBtn.type = "button";
+                importBtn.className = "ss2-btn primary";
+                importBtn.textContent = "✓ Import ABC";
+                footer.append(cancelBtn, importBtn);
+
+                const canSplit = sectionsNum <= 1 && barsNum >= 2;
+                let splitChk = null;
+                let splitEditor = null;
+                let seq = [];
+                let renderSeq = () => {};
+                let updateImportStatus = () => {};
+
+                if (canSplit) {
+                    const splitSec = document.createElement("div");
+                    splitSec.className = "ss2-import-section";
+                    const splitLbl = document.createElement("label");
+                    splitLbl.className = "ss2-import-check";
+                    splitChk = document.createElement("input");
+                    splitChk.type = "checkbox";
+                    const splitTxt = document.createElement("span");
+                    splitTxt.textContent = "✂ Only 1 section detected — try auto-splitting into common sections";
+                    splitLbl.append(splitChk, splitTxt);
+                    splitSec.appendChild(splitLbl);
+
+                    splitEditor = document.createElement("div");
+                    splitEditor.className = "ss2-split-editor";
+                    splitEditor.style.display = "none";
+                    const palTitle = document.createElement("div");
+                    palTitle.className = "ss2-import-section-title";
+                    palTitle.textContent = "Common sections — click to add";
+                    const palette = document.createElement("div");
+                    palette.className = "ss2-split-palette";
+                    for (const lbl of SECTION_LABELS) {
+                        const b = document.createElement("button");
+                        b.type = "button";
+                        b.className = "ss2-split-pal-btn";
+                        const dot = document.createElement("span");
+                        dot.style.cssText = `width:6px;height:6px;border-radius:50%;background:${SECTION_COLORS[lbl] || "#94a3b8"};display:inline-block;margin-right:3px;`;
+                        b.append(dot, document.createTextNode(lbl));
+                        b.title = `Add % ${lbl} to the split sequence`;
+                        b.onclick = () => {
+                            if (seq.length < barsNum) {
+                                seq.push(lbl);
+                                renderSeq();
+                                updateImportStatus();
+                            }
+                        };
+                        palette.appendChild(b);
+                    }
+                    const seqTitle = document.createElement("div");
+                    seqTitle.className = "ss2-import-section-title";
+                    seqTitle.textContent = "Split sequence (applied top to bottom)";
+                    const seqList = document.createElement("div");
+                    seqList.className = "ss2-split-seq";
+
+                    const defaultSeq = barsNum >= 12
+                        ? ["intro", "verse", "pre-chorus", "chorus", "verse", "chorus", "bridge", "chorus", "outro"]
+                        : barsNum >= 6
+                            ? ["intro", "verse", "chorus", "verse", "chorus", "outro"]
+                            : barsNum >= 4
+                                ? ["intro", "verse", "chorus", "outro"]
+                                : ["verse", "chorus"];
+                    seq = defaultSeq.slice(0, Math.max(2, Math.min(defaultSeq.length, barsNum)));
+
+                    renderSeq = () => {
+                        seqList.innerHTML = "";
+                        if (!seq.length) {
+                            const empty = document.createElement("div");
+                            empty.className = "ss2-import-radio-note";
+                            empty.textContent = "No sections selected — add at least 2 from the palette above.";
+                            seqList.appendChild(empty);
+                            return;
+                        }
+                        seq.forEach((lbl, idx) => {
+                            const row = document.createElement("div");
+                            row.className = "ss2-split-seq-row";
+                            const idxEl = document.createElement("span");
+                            idxEl.className = "ss2-split-seq-idx";
+                            idxEl.textContent = String(idx + 1);
+                            const chip = document.createElement("span");
+                            chip.className = "ss2-split-seq-chip";
+                            const dot = document.createElement("span");
+                            dot.className = "dot";
+                            dot.style.background = SECTION_COLORS[lbl] || "#94a3b8";
+                            chip.append(dot, document.createTextNode(lbl));
+                            const up = document.createElement("button");
+                            up.type = "button"; up.className = "ss2-split-mini-btn"; up.textContent = "↑"; up.title = "Move section up";
+                            up.disabled = idx === 0;
+                            up.onclick = () => {
+                                if (idx > 0) {
+                                    [seq[idx - 1], seq[idx]] = [seq[idx], seq[idx - 1]];
+                                    renderSeq();
+                                    updateImportStatus();
+                                }
+                            };
+                            const down = document.createElement("button");
+                            down.type = "button"; down.className = "ss2-split-mini-btn"; down.textContent = "↓"; down.title = "Move section down";
+                            down.disabled = idx === seq.length - 1;
+                            down.onclick = () => {
+                                if (idx < seq.length - 1) {
+                                    [seq[idx + 1], seq[idx]] = [seq[idx], seq[idx + 1]];
+                                    renderSeq();
+                                    updateImportStatus();
+                                }
+                            };
+                            const rm = document.createElement("button");
+                            rm.type = "button"; rm.className = "ss2-split-mini-btn"; rm.textContent = "✕"; rm.title = "Remove section";
+                            rm.onclick = () => {
+                                seq.splice(idx, 1);
+                                renderSeq();
+                                updateImportStatus();
+                            };
+                            row.append(idxEl, chip, up, down, rm);
+                            seqList.appendChild(row);
+                        });
+                    };
+
+                    splitEditor.append(palTitle, palette, seqTitle, seqList);
+                    splitSec.appendChild(splitEditor);
+                    box.appendChild(splitSec);
+                    splitChk.onchange = () => {
+                        splitEditor.style.display = splitChk.checked ? "flex" : "none";
+                        updateImportStatus();
+                    };
+                    renderSeq();
+                } else if (sectionsNum > 1) {
+                    const noteSec = document.createElement("div");
+                    noteSec.className = "ss2-import-section";
+                    const note = document.createElement("div");
+                    note.className = "ss2-import-radio-note";
+                    note.textContent = `Multiple % sections detected (${sectionsNum}) — the ABC will be imported as-is.`;
+                    noteSec.appendChild(note);
+                    box.appendChild(noteSec);
+                }
+
+                updateImportStatus = () => {
+                    if (canSplit && splitChk?.checked) {
+                        if (seq.length < 2) {
+                            setStatus("error", "Choose at least 2 sections to split into.");
+                            importBtn.disabled = true;
+                            return;
+                        }
+                        if (seq.length > barsNum) {
+                            setStatus("error", `Too many sections (${seq.length}) for ${barsNum} bar${barsNum === 1 ? "" : "s"} — remove some sections.`);
+                            importBtn.disabled = true;
+                            return;
+                        }
+                        const base = Math.floor(barsNum / seq.length);
+                        const extra = barsNum % seq.length;
+                        const dist = seq.map((_, i) => base + (i < extra ? 1 : 0));
+                        setStatus("ok", `Will split ${barsNum} bar${barsNum === 1 ? "" : "s"} into ${seq.length} sections (${dist.join(" / ")} bars).`);
+                        importBtn.disabled = false;
+                    } else {
+                        setStatus("ok", canSplit ? "Will import as a single section." : "Ready to import.");
+                        importBtn.disabled = false;
+                    }
+                };
+                box.append(statusEl, footer);
+
+                cancelBtn.onclick = close;
+                importBtn.onclick = async () => {
+                    const splitLabels = (canSplit && splitChk?.checked) ? seq.slice() : null;
+                    if (splitLabels && (splitLabels.length < 2 || splitLabels.length > barsNum)) return;
+                    const targetSlot = targetPicker.getValue();
+                    const targetLabel = targetSlot === "main" ? "Main" : `audio_abc_${targetSlot}`;
+                    let finalText = rawText;
+                    let finalSections = sectionsNum;
+                    let finalBars = barsNum;
+                    if (splitLabels) {
+                        importBtn.disabled = true;
+                        importBtn.textContent = "⏳ Splitting...";
+                        setStatus("info", "Splitting ABC into sections...");
+                        try {
+                            const resp = await api.fetchApi("/sheetsage2_abc_editor/split_abc_sections", {
+                                method: "POST",
+                                headers: { "Content-Type": "application/json" },
+                                body: JSON.stringify({ abc_text: rawText, labels: splitLabels }),
+                            });
+                            let data = {};
+                            try { data = await resp.json(); } catch (_) {}
+                            if (!resp.ok || !data?.abc_text) {
+                                setStatus("error", "✕ " + (data?.error || "Could not split ABC sections."));
+                                importBtn.disabled = false;
+                                importBtn.textContent = "✓ Import ABC";
+                                return;
+                            }
+                            finalText = data.abc_text;
+                            finalSections = Number(data.sections) || splitLabels.length;
+                            finalBars = Number(data.bars) || barsNum;
+                        } catch (err) {
+                            setStatus("error", "✕ Split request failed: " + (err?.message || err));
+                            importBtn.disabled = false;
+                            importBtn.textContent = "✓ Import ABC";
+                            return;
+                        }
+                    }
+                    displayAbcStatus[targetSlot] = {
+                        kind: "ok",
+                        text: `✓ Imported ABC from ${filename} (${finalSections} section${finalSections === 1 ? "" : "s"}, ${finalBars} bar${finalBars === 1 ? "" : "s"}) — loaded into ${targetLabel}.`,
+                    };
+                    close();
+                    loadPastedAbc(finalText, targetSlot);
+                };
+                updateImportStatus();
+            };
+
+            const importAbcFile = () => {
+                const inp = document.createElement("input");
+                inp.type = "file";
+                inp.accept = ".abc,.txt,text/plain";
+                inp.onchange = async () => {
+                    const file = inp.files?.[0];
+                    if (!file) return;
+                    let rawText = "";
+                    try {
+                        rawText = String(await file.text() || "").replace(/\r\n/g, "\n").replace(/\r/g, "\n").trim();
+                    } catch (err) {
+                        alert("Could not read ABC file: " + (err?.message || err));
+                        return;
+                    }
+                    if (!rawText) {
+                        alert("The selected ABC/text file is empty.");
+                        return;
+                    }
+                    try {
+                        const resp = await api.fetchApi("/sheetsage2_abc_editor/validate_abc", {
+                            method: "POST",
+                            headers: { "Content-Type": "application/json" },
+                            body: JSON.stringify({ abc_text: rawText }),
+                        });
+                        let data = {};
+                        try { data = await resp.json(); } catch (_) {}
+                        if (!resp.ok || !data?.valid) {
+                            alert("ABC validation failed:\n\n" + (data?.error || "Invalid ABC file."));
+                            return;
+                        }
+                        openAbcImportModal({ rawText, filename: file.name, validation: data });
+                    } catch (err) {
+                        alert("Import ABC error: " + (err?.message || err));
+                    }
+                };
+                inp.click();
+            };
+
+            const exportAbc = () => {
+                const abcText = String(cachedPayload?.output_abc || "").trim();
+                if (!abcText) {
+                    alert("No DAW ABC output available yet — run Preview or queue the node once first.");
+                    return;
+                }
+                const rawTitle = String(state.header?.title || cachedPayload?.title || "sheetsage2_arrangement").trim() || "sheetsage2_arrangement";
+                const safeBase = rawTitle.replace(/[\\/:*?"<>|]+/g, "_").replace(/\s+/g, "_") || "sheetsage2_arrangement";
+                const { box, close } = createModalShell(
+                    "💾 Export ABC",
+                    `Current DAW output ABC · ${abcText.split("\n").length} lines · ${abcText.length} characters`
+                );
+                const extSec = document.createElement("div");
+                extSec.className = "ss2-import-section";
+                const extTtl = document.createElement("div");
+                extTtl.className = "ss2-import-section-title";
+                extTtl.textContent = "File extension";
+                const row = document.createElement("div");
+                row.className = "ss2-import-radio-row";
+                const group = `ss2-export-ext-${Date.now()}`;
+                const mkExt = (value, labelText, checked) => {
+                    const lbl = document.createElement("label");
+                    const input = document.createElement("input");
+                    input.type = "radio"; input.name = group; input.value = value; input.checked = checked;
+                    const span = document.createElement("span");
+                    span.textContent = labelText;
+                    lbl.append(input, span);
+                    row.appendChild(lbl);
+                    return input;
+                };
+                const abcRadio = mkExt("abc", ".abc (ABC notation file)", true);
+                const txtRadio = mkExt("txt", ".txt (plain text file)", false);
+                extSec.append(extTtl, row);
+
+                const nameSec = document.createElement("div");
+                nameSec.className = "ss2-import-section";
+                const nameTtl = document.createElement("div");
+                nameTtl.className = "ss2-import-section-title";
+                nameTtl.textContent = "Filename preview";
+                const nameEl = document.createElement("div");
+                nameEl.className = "ss2-export-name";
+                const updateName = () => { nameEl.textContent = `${safeBase}.${abcRadio.checked ? "abc" : "txt"}`; };
+                abcRadio.onchange = updateName;
+                txtRadio.onchange = updateName;
+                updateName();
+                nameSec.append(nameTtl, nameEl);
+                box.append(extSec, nameSec);
+
+                const footer = document.createElement("div");
+                footer.className = "ss2-lyrics-modal-footer";
+                const cancelBtn = document.createElement("button");
+                cancelBtn.type = "button"; cancelBtn.className = "ss2-btn"; cancelBtn.textContent = "Cancel";
+                const exportBtn = document.createElement("button");
+                exportBtn.type = "button"; exportBtn.className = "ss2-btn primary"; exportBtn.textContent = "💾 Export ABC";
+                footer.append(cancelBtn, exportBtn);
+                box.appendChild(footer);
+                cancelBtn.onclick = close;
+                exportBtn.onclick = () => {
+                    const ext = abcRadio.checked ? "abc" : "txt";
+                    const blob = new Blob([abcText.endsWith("\n") ? abcText : abcText + "\n"], { type: "text/plain;charset=utf-8" });
+                    const url = URL.createObjectURL(blob);
+                    const a = document.createElement("a");
+                    a.href = url;
+                    a.download = `${safeBase}.${ext}`;
+                    document.body.appendChild(a);
+                    a.click();
+                    a.remove();
+                    setTimeout(() => URL.revokeObjectURL(url), 1000);
+                    close();
+                };
+            };
+
             const exportMidi = async () => {
                 const hasAbc = Object.values(cachedAbcInputs || {}).some((v) => v && v.trim());
                 if (!hasAbc && !timelineHasCustomBars()) return;
@@ -1652,41 +2071,268 @@ app.registerExtension({
                 inp.click();
             };
 
-            const importMidiFile = () => {
-                const inp = document.createElement("input");
-                inp.type = "file";
-                inp.accept = ".mid,.midi";
-                inp.onchange = async () => {
-                    const file = inp.files?.[0];
-                    if (!file) return;
-                    const bytes = new Uint8Array(await file.arrayBuffer());
-                    let bin = "";
-                    for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+            const openMidiImportModal = ({ filename, midiB64, inspect }) => {
+                const info = inspect || {};
+                const midiNoteName = (m) => {
+                    const names = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"];
+                    const n = Number(m);
+                    if (!Number.isFinite(n)) return "?";
+                    return `${names[((n % 12) + 12) % 12]}${Math.floor(n / 12) - 1}`;
+                };
+                const displayTitle = info.title || info.fallback_title || filename.replace(/\.(mid|midi)$/i, "");
+                const { box, close } = createModalShell(
+                    `📂 Import MIDI — ${filename}`,
+                    `${displayTitle} · ${info.bars || "?"} bars · ${info.meter || "4/4"} · Key ${info.key || "?"} · ${info.bpm || "?"} BPM · ${info.track_count || (info.tracks?.length || 0)} track(s)`
+                );
+
+                const statusEl = document.createElement("div");
+                statusEl.className = "ss2-lyrics-modal-status";
+                const setStatus = (kind, text) => {
+                    statusEl.textContent = text || "";
+                    statusEl.style.color = kind === "error" ? "#fca5a5" : kind === "ok" ? "#86efac" : "#93c5fd";
+                };
+
+                const tracksSec = document.createElement("div");
+                tracksSec.className = "ss2-import-section";
+                const tracksTtl = document.createElement("div");
+                tracksTtl.className = "ss2-import-section-title";
+                tracksTtl.textContent = "Tracks — choose tracks and assign lanes";
+                const list = document.createElement("div");
+                list.className = "ss2-midi-track-list";
+                const rows = [];
+                const usedRoles = new Set();
+                for (const tr of (info.tracks || [])) {
+                    const row = document.createElement("div");
+                    row.className = "ss2-midi-track-row";
+                    const chk = document.createElement("input");
+                    chk.type = "checkbox";
+                    const nameEl = document.createElement("div");
+                    nameEl.className = "ss2-midi-track-name";
+                    nameEl.textContent = tr.name || `Track ${Number(tr.idx) + 1}`;
+                    nameEl.title = tr.role_reason || "";
+                    const metaEl = document.createElement("div");
+                    metaEl.className = "ss2-midi-track-meta";
+                    const chStr = (tr.channels || []).length ? tr.channels.map((c) => Number(c) + 1).join(",") : "—";
+                    const metaParts = [
+                        `${tr.note_count || 0} notes`,
+                        tr.percussion_note_count ? `🥁 ${tr.percussion_note_count} perc` : null,
+                        `ch ${chStr}`,
+                    ];
+                    if (tr.note_count && tr.pitch_min != null && tr.pitch_max != null) {
+                        metaParts.push(`range ${midiNoteName(tr.pitch_min)}–${midiNoteName(tr.pitch_max)}`);
+                        metaParts.push(`poly ~${tr.avg_polyphony ?? "?"}`);
+                    }
+                    metaEl.textContent = metaParts.filter(Boolean).join(" · ");
+                    const roleSel = document.createElement("select");
+                    roleSel.className = "ss2-select";
+                    for (const [val, lbl] of [["ignore", "Ignore"], ["ins", "Instrumental"], ["chords", "Chords"], ["vocal", "Vocal"]]) {
+                        const o = document.createElement("option");
+                        o.value = val;
+                        o.textContent = lbl;
+                        roleSel.appendChild(o);
+                    }
+                    const hasNotes = Number(tr.note_count) > 0;
+                    let initRole = tr.suggested_role || (hasNotes ? "ins" : "ignore");
+                    if (!hasNotes) initRole = "ignore";
+                    const checked = hasNotes && initRole !== "ignore" && !usedRoles.has(initRole);
+                    if (checked) usedRoles.add(initRole);
+                    chk.checked = checked;
+                    chk.disabled = !hasNotes;
+                    roleSel.value = initRole;
+                    roleSel.title = tr.role_reason || "";
+                    row.title = tr.role_reason || "";
+                    const rowObj = { idx: Number(tr.idx), track: tr, chk, roleSel, row };
+                    chk.onchange = () => {
+                        if (chk.checked && roleSel.value === "ignore" && hasNotes) {
+                            const sug = tr.suggested_role && tr.suggested_role !== "ignore" ? tr.suggested_role : "ins";
+                            roleSel.value = sug;
+                        }
+                        updateMidiStatus();
+                    };
+                    roleSel.onchange = () => updateMidiStatus();
+                    row.append(chk, nameEl, metaEl, roleSel);
+                    list.appendChild(row);
+                    rows.push(rowObj);
+                }
+                tracksSec.append(tracksTtl, list);
+                box.appendChild(tracksSec);
+
+                const optsSec = document.createElement("div");
+                optsSec.className = "ss2-import-section";
+                const optsTtl = document.createElement("div");
+                optsTtl.className = "ss2-import-section-title";
+                optsTtl.textContent = "Import mode";
+                const modeName = `ss2-midi-mode-${Date.now()}_${Math.random().toString(36).slice(2, 5)}`;
+                const mkMode = (value, titleText, descText, checked) => {
+                    const lbl = document.createElement("label");
+                    lbl.className = "ss2-import-mode-opt";
+                    const input = document.createElement("input");
+                    input.type = "radio"; input.name = modeName; input.value = value; input.checked = checked;
+                    const txt = document.createElement("span");
+                    const strong = document.createElement("strong");
+                    strong.textContent = titleText;
+                    txt.append(strong, document.createTextNode(" — " + descText));
+                    lbl.append(input, txt);
+                    optsSec.appendChild(lbl);
+                    return input;
+                };
+                const preserveRadio = mkMode(
+                    "separate",
+                    "Preserve separation (recommended)",
+                    "keep selected tracks in separate Instrumental / Chords / Vocal lanes (max one track per lane).",
+                    true
+                );
+                const mergeRadio = mkMode(
+                    "merge",
+                    "Merge selected tracks into Instrumental",
+                    "combine all selected tracks into one Instrumental melody line (intentional blend, useful for multi-part instruments).",
+                    false
+                );
+                const inferLbl = document.createElement("label");
+                inferLbl.className = "ss2-import-check";
+                const inferChk = document.createElement("input");
+                inferChk.type = "checkbox";
+                inferChk.checked = true;
+                const inferTxt = document.createElement("span");
+                inferTxt.textContent = "Infer chord symbols from selected notes when no Chords track is assigned";
+                inferLbl.append(inferChk, inferTxt);
+                optsSec.appendChild(inferLbl);
+                box.appendChild(optsSec);
+
+                const getMode = () => (mergeRadio.checked ? "merge" : "separate");
+                const targetPicker = renderImportTargetPicker();
+                box.appendChild(targetPicker.el);
+
+                const footer = document.createElement("div");
+                footer.className = "ss2-lyrics-modal-footer";
+                const cancelBtn = document.createElement("button");
+                cancelBtn.type = "button"; cancelBtn.className = "ss2-btn"; cancelBtn.textContent = "Cancel";
+                const importBtn = document.createElement("button");
+                importBtn.type = "button"; importBtn.className = "ss2-btn primary"; importBtn.textContent = "✓ Import MIDI";
+                footer.append(cancelBtn, importBtn);
+                box.append(statusEl, footer);
+
+                const ROLE_LABELS = { ins: "Instrumental", chords: "Chords", vocal: "Vocal" };
+                const updateMidiStatus = () => {
+                    const mode = getMode();
+                    for (const r of rows) {
+                        const hasNotes = Number(r.track.note_count) > 0;
+                        r.roleSel.disabled = !r.chk.checked || mode === "merge" || !hasNotes;
+                    }
+                    const selected = rows.filter((r) => r.chk.checked);
+                    if (!selected.length) {
+                        setStatus("error", "Select at least one track to import.");
+                        importBtn.disabled = true;
+                        return;
+                    }
+                    if (mode === "merge") {
+                        setStatus("ok", `Will merge ${selected.length} selected track${selected.length === 1 ? "" : "s"} into Instrumental${inferChk.checked ? " and infer chord symbols." : " (no chord symbols)."}`);
+                        importBtn.disabled = false;
+                        return;
+                    }
+                    const assigned = selected.filter((r) => r.roleSel.value !== "ignore");
+                    if (!assigned.length) {
+                        setStatus("error", "Selected track(s) have role Ignore — choose Instrumental / Chords / Vocal or uncheck them.");
+                        importBtn.disabled = true;
+                        return;
+                    }
+                    const counts = {};
+                    for (const r of assigned) counts[r.roleSel.value] = (counts[r.roleSel.value] || 0) + 1;
+                    const dups = Object.entries(counts).filter(([, n]) => n > 1).map(([k]) => ROLE_LABELS[k] || k);
+                    if (dups.length) {
+                        setStatus("error", `Preserve separation allows one track per lane — duplicate lane${dups.length === 1 ? "" : "s"}: ${dups.join(", ")}. Change roles, uncheck duplicates, or switch to Merge mode.`);
+                        importBtn.disabled = true;
+                        return;
+                    }
+                    const laneDesc = assigned.map((r) => `${ROLE_LABELS[r.roleSel.value]} ← ${r.track.name || `Track ${r.idx + 1}`}`).join(" · ");
+                    const chordNote = counts.chords
+                        ? "Chord symbols will come from the Chords track."
+                        : (inferChk.checked ? "Chord symbols will be inferred from selected notes." : "No chord symbols.");
+                    setStatus("ok", `Will import: ${laneDesc}. ${chordNote}`);
+                    importBtn.disabled = false;
+                };
+                for (const radio of [preserveRadio, mergeRadio]) radio.onchange = updateMidiStatus;
+                inferChk.onchange = updateMidiStatus;
+
+                cancelBtn.onclick = close;
+                importBtn.onclick = async () => {
+                    const mode = getMode();
+                    const selected = rows.filter((r) => r.chk.checked);
+                    const tracksPayload = mode === "merge"
+                        ? selected.map((r) => ({ idx: r.idx, role: "ins" }))
+                        : selected.filter((r) => r.roleSel.value !== "ignore").map((r) => ({ idx: r.idx, role: r.roleSel.value }));
+                    if (!tracksPayload.length) return;
+                    const targetSlot = targetPicker.getValue();
+                    const targetLabel = targetSlot === "main" ? "Main" : `audio_abc_${targetSlot}`;
+                    importBtn.disabled = true;
+                    importBtn.textContent = "⏳ Importing...";
+                    setStatus("info", "Importing MIDI...");
                     try {
                         const resp = await api.fetchApi("/sheetsage2_abc_editor/import_midi", {
                             method: "POST",
                             headers: { "Content-Type": "application/json" },
-                            body: JSON.stringify({ midi_b64: btoa(bin), filename: file.name }),
+                            body: JSON.stringify({
+                                midi_b64: midiB64,
+                                filename,
+                                options: {
+                                    merge_mode: mode,
+                                    infer_chords: Boolean(inferChk.checked),
+                                    tracks: tracksPayload,
+                                },
+                            }),
                         });
-                        const data = await resp.json();
-                        if (!resp.ok || !data?.abc_text) { alert(data?.error || "Could not parse MIDI file."); return; }
-                        pushUndo();
-                        let targetSlot = "main";
-                        if ((cachedAbcInputs.main || "").trim()) {
-                            if (confirm(`MIDI imported (${data.bars} bars, Key ${data.key}, ${data.bpm} BPM).\n\nClick OK to ADD to Source Sections Pool, or Cancel to REPLACE Main.`)) {
-                                targetSlot = "append_1";
-                                for (let k = 1; k <= 9; k++) {
-                                    if (!(cachedAbcInputs[`append_${k}`] || "").trim()) { targetSlot = `append_${k}`; break; }
-                                }
-                            } else {
-                                state.timeline = []; state.timeline_cleared = false; state.sources_sig = ""; cachedAudioHashes = {}; state.audio_hashes = {};
-                            }
+                        let data = {};
+                        try { data = await resp.json(); } catch (_) {}
+                        if (!resp.ok || !data?.abc_text) {
+                            setStatus("error", "✕ " + (data?.error || "Could not import MIDI file."));
+                            importBtn.disabled = false;
+                            importBtn.textContent = "✓ Import MIDI";
+                            return;
                         }
-                        cachedAbcInputs = { ...cachedAbcInputs, [targetSlot]: data.abc_text };
-                        state.manual_abc_inputs = { ...(state.manual_abc_inputs || {}), [targetSlot]: data.abc_text };
-                        runLivePreview();
+                        displayAbcStatus[targetSlot] = {
+                            kind: "ok",
+                            text: `✓ Imported MIDI "${filename}" (${data.bars} bar${data.bars === 1 ? "" : "s"}, Key ${data.key}, ${data.bpm} BPM) — loaded into ${targetLabel}.`,
+                        };
+                        close();
+                        loadPastedAbc(data.abc_text, targetSlot);
                     } catch (err) {
-                        console.warn("MIDI import error:", err);
+                        setStatus("error", "✕ Import request failed: " + (err?.message || err));
+                        importBtn.disabled = false;
+                        importBtn.textContent = "✓ Import MIDI";
+                    }
+                };
+                updateMidiStatus();
+            };
+
+            const importMidiFile = () => {
+                const inp = document.createElement("input");
+                inp.type = "file";
+                inp.accept = ".mid,.midi,audio/midi,audio/x-midi";
+                inp.onchange = async () => {
+                    const file = inp.files?.[0];
+                    if (!file) return;
+                    try {
+                        const bytes = new Uint8Array(await file.arrayBuffer());
+                        let bin = "";
+                        const chunkSize = 0x8000;
+                        for (let i = 0; i < bytes.length; i += chunkSize) {
+                            bin += String.fromCharCode.apply(null, bytes.subarray(i, i + chunkSize));
+                        }
+                        const midiB64 = btoa(bin);
+                        const resp = await api.fetchApi("/sheetsage2_abc_editor/inspect_midi", {
+                            method: "POST",
+                            headers: { "Content-Type": "application/json" },
+                            body: JSON.stringify({ midi_b64: midiB64, filename: file.name }),
+                        });
+                        let info = {};
+                        try { info = await resp.json(); } catch (_) {}
+                        if (!resp.ok || !Array.isArray(info?.tracks)) {
+                            alert(info?.error || "Could not inspect MIDI file.");
+                            return;
+                        }
+                        openMidiImportModal({ filename: file.name, midiB64, inspect: info });
+                    } catch (err) {
+                        alert("MIDI import error: " + (err?.message || err));
                     }
                 };
                 inp.click();
@@ -1933,7 +2579,7 @@ app.registerExtension({
                     toggleChordsAbcDrawer: () => { showChordsAbcDrawer = !showChordsAbcDrawer; render(); },
                     toggleVocalAbcDrawer: () => { showVocalAbcDrawer = !showVocalAbcDrawer; render(); },
                     saveSettings, loadSettings, settingsFlash,
-                    importMidiFile, exportMidi, clearAbcCache, toggleFitNode,
+                    importAbcFile, exportAbc, importMidiFile, exportMidi, clearAbcCache, toggleFitNode,
                     setDawPresetPick: (v) => { dawPresetPick = v; render(); },
                     setDawCustomChords: (v) => { dawCustomChords = v; },
                     setUserPresets: (u) => { userPresets = u; render(); },

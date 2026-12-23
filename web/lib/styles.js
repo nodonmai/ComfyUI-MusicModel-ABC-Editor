@@ -632,6 +632,181 @@ export function injectStylesOnce() {
             margin-top: 2px;
         }
 
+        /* Import / Export ABC + Import MIDI modals */
+        .ss2-import-modal {
+            width: min(720px, 96vw);
+            border-left-color: #38bdf8;
+        }
+        .ss2-import-modal .ss2-lyrics-modal-title { color: #7dd3fc; }
+        .ss2-import-section {
+            display: flex;
+            flex-direction: column;
+            gap: 5px;
+            padding: 6px;
+            background: #0f1218;
+            border: 1px solid #2c3448;
+            border-radius: 5px;
+        }
+        .ss2-import-section-title {
+            font-size: 10px;
+            font-weight: 700;
+            color: #93c5fd;
+            text-transform: uppercase;
+            letter-spacing: 0.3px;
+        }
+        .ss2-import-check {
+            display: flex;
+            align-items: center;
+            gap: 5px;
+            cursor: pointer;
+            color: #e2e8f0;
+            font-size: 11px;
+        }
+        .ss2-import-radio-row {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 8px;
+            align-items: center;
+        }
+        .ss2-import-radio-row label {
+            display: flex;
+            align-items: center;
+            gap: 4px;
+            cursor: pointer;
+            color: #cbd5e1;
+            font-size: 11px;
+        }
+        .ss2-import-radio-note {
+            color: #94a3b8;
+            font-size: 10px;
+        }
+        .ss2-import-mode-opt {
+            display: flex;
+            align-items: flex-start;
+            gap: 5px;
+            cursor: pointer;
+            color: #cbd5e1;
+            font-size: 11px;
+            line-height: 1.35;
+        }
+        .ss2-import-mode-opt strong { color: #e2e8f0; }
+        .ss2-midi-track-list {
+            display: flex;
+            flex-direction: column;
+            gap: 3px;
+            max-height: 240px;
+            overflow-y: auto;
+            padding: 4px;
+            background: #0b0e14;
+            border: 1px solid #2c3448;
+            border-radius: 5px;
+        }
+        .ss2-midi-track-row {
+            display: grid;
+            grid-template-columns: 18px minmax(110px, 1fr) minmax(150px, 1.25fr) 115px;
+            gap: 6px;
+            align-items: center;
+            padding: 3px 4px;
+            border-radius: 4px;
+            font-size: 11px;
+        }
+        .ss2-midi-track-row:hover { background: #1b2130; }
+        .ss2-midi-track-name {
+            color: #f1f5f9;
+            font-weight: 600;
+            overflow-wrap: anywhere;
+        }
+        .ss2-midi-track-meta {
+            color: #94a3b8;
+            font-size: 10px;
+            line-height: 1.25;
+            overflow-wrap: anywhere;
+        }
+        .ss2-midi-track-row .ss2-select {
+            width: 100%;
+            font-size: 10px;
+            padding: 1px 3px;
+        }
+        .ss2-split-editor {
+            display: flex;
+            flex-direction: column;
+            gap: 5px;
+            padding-top: 4px;
+            border-top: 1px dashed #2c3448;
+        }
+        .ss2-split-palette {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 4px;
+        }
+        .ss2-split-pal-btn {
+            background: #1a202e;
+            border: 1px solid #3a4154;
+            border-radius: 999px;
+            color: #e2e8f0;
+            font-size: 10px;
+            font-weight: 600;
+            padding: 1px 7px;
+            cursor: pointer;
+        }
+        .ss2-split-pal-btn:hover { background: #263047; }
+        .ss2-split-seq {
+            display: flex;
+            flex-direction: column;
+            gap: 3px;
+            max-height: 170px;
+            overflow-y: auto;
+            padding: 4px;
+            background: #0b0e14;
+            border: 1px solid #2c3448;
+            border-radius: 5px;
+        }
+        .ss2-split-seq-row {
+            display: flex;
+            align-items: center;
+            gap: 4px;
+            font-size: 11px;
+            color: #f1f5f9;
+        }
+        .ss2-split-seq-idx {
+            color: #64748b;
+            width: 18px;
+            text-align: right;
+            font-variant-numeric: tabular-nums;
+        }
+        .ss2-split-seq-chip {
+            display: inline-flex;
+            align-items: center;
+            gap: 4px;
+            padding: 1px 6px;
+            border-radius: 999px;
+            border: 1px solid #3a4154;
+            background: #151b27;
+        }
+        .ss2-split-seq-chip .dot {
+            width: 7px;
+            height: 7px;
+            border-radius: 50%;
+            display: inline-block;
+        }
+        .ss2-split-mini-btn {
+            background: #1a202e;
+            border: 1px solid #3a4154;
+            color: #cbd5e1;
+            border-radius: 3px;
+            padding: 0 4px;
+            font-size: 10px;
+            cursor: pointer;
+        }
+        .ss2-split-mini-btn:hover { background: #263047; }
+        .ss2-split-mini-btn:disabled { opacity: 0.35; cursor: default; }
+        .ss2-export-name {
+            font-family: ui-monospace, monospace;
+            color: #7dd3fc;
+            font-size: 11px;
+            overflow-wrap: anywhere;
+        }
+
         /* Parameters panel */
         .ss2-param-groups {
             display: grid;
