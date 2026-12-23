@@ -634,10 +634,64 @@ export function renderParamsPanel({
     return paramPanel;
 }
 
+function makeStrictCheckControl({ getText, onCheckStrict, onResult = null }) {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "ss2-btn tiny";
+    const baseTitle = "Lint ABC against strict SheetSage2 / Yue2 / ACE Flash v1-safe subset (non-blocking)";
+    const reset = () => {
+        btn.disabled = !getText() || typeof onCheckStrict !== "function";
+        btn.textContent = "🔍 Check Strict";
+        btn.style.color = "";
+        btn.style.borderColor = "";
+        btn.title = baseTitle;
+    };
+    btn.onclick = async (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        const text = getText();
+        if (!text || typeof onCheckStrict !== "function") return;
+        btn.disabled = true;
+        btn.textContent = "⏳ Checking...";
+        btn.title = baseTitle;
+        try {
+            const res = await onCheckStrict(text);
+            if (!res || res.valid === false) throw new Error(res?.error || "ABC is not valid.");
+            const mismatches = Array.isArray(res.mismatches) ? res.mismatches : [];
+            if (res.strict_ok) {
+                btn.textContent = "✓ Strict-safe";
+                btn.style.color = "#86efac";
+                btn.style.borderColor = "#16a34a";
+                btn.title = "Strict SheetSage2 / Yue2 / ACE Flash v1-safe subset — no mismatches.";
+                onResult?.({ ok: true, data: res, message: "✓ Strict-safe for SheetSage2 / Yue2 / ACE Flash v1." });
+            } else {
+                btn.textContent = `⚠ ${mismatches.length} mismatch${mismatches.length === 1 ? "" : "es"}`;
+                btn.style.color = "#fcd34d";
+                btn.style.borderColor = "#d97706";
+                btn.title = `${mismatches.length} non-conforming item(s):\n` +
+                    mismatches.slice(0, 10).map((m) => `• ${typeof m === "string" ? m : (m?.message || m?.code || "")}`).join("\n") +
+                    (mismatches.length > 10 ? `\n… and ${mismatches.length - 10} more` : "");
+                onResult?.({ ok: false, data: res, message: `⚠ Strict check: ${mismatches.length} non-conforming item(s) — hover the Check Strict button for details.` });
+            }
+        } catch (err) {
+            btn.textContent = "⚠ Check failed";
+            btn.style.color = "#fca5a5";
+            btn.style.borderColor = "#dc2626";
+            btn.title = String(err?.message || err);
+            onResult?.({ ok: false, error: String(err?.message || err), message: "⚠ Strict check failed: " + String(err?.message || err) });
+        } finally {
+            btn.disabled = !getText() || typeof onCheckStrict !== "function";
+        }
+    };
+    reset();
+    return { btn, reset };
+}
+
 export function renderManualPasteDrawer({
     sources = [],
     onDraftChange = null,
     onValidateAbc = null,
+    onCheckStrict = null,
 }) {
     const pPanel = document.createElement("div");
     pPanel.className = "ss2-panel ss2-panel-manual";
@@ -673,7 +727,11 @@ export function renderManualPasteDrawer({
             : `Paste or edit SheetSage2 ABC for ${inputName}...`;
         ta.value = src.draftAbc || "";
         ta.spellcheck = false;
-        ta.oninput = () => { onDraftChange?.(slot, ta.value); };
+        let strictCtrl = null;
+        ta.oninput = () => {
+            onDraftChange?.(slot, ta.value);
+            strictCtrl?.reset();
+        };
         block.appendChild(ta);
 
         const actions = document.createElement("div");
@@ -686,6 +744,16 @@ export function renderManualPasteDrawer({
             statusEl.style.color = kind === "ok" ? "#86efac" : kind === "error" ? "#fca5a5" : kind === "info" ? "#93c5fd" : "#94a3b8";
         };
         if (src.status && src.status.text) setLocalStatus(src.status.kind, src.status.text);
+        if (typeof onCheckStrict === "function") {
+            strictCtrl = makeStrictCheckControl({
+                getText: () => ta.value,
+                onCheckStrict,
+                onResult: (r) => {
+                    if (!r?.message) return;
+                    setLocalStatus(r.ok ? "ok" : "info", r.message);
+                },
+            });
+        }
 
         const pasteBtn = document.createElement("button");
         pasteBtn.className = "ss2-btn";
@@ -707,6 +775,7 @@ export function renderManualPasteDrawer({
             }
             ta.value = txt;
             onDraftChange?.(slot, txt);
+            strictCtrl?.reset();
             setLocalStatus("info", "Pasted from clipboard — click Validate ABC and parse to confirm and load it.");
             try { ta.focus(); } catch (_) {}
         };
@@ -754,7 +823,9 @@ export function renderManualPasteDrawer({
             }
         };
 
-        actions.append(pasteBtn, copyBtn, validateBtn, statusEl);
+        actions.append(pasteBtn, copyBtn, validateBtn);
+        if (strictCtrl) actions.append(strictCtrl.btn);
+        actions.append(statusEl);
         block.appendChild(actions);
         pPanel.appendChild(block);
     }
@@ -825,6 +896,7 @@ export function renderDawAbcDrawer({
     outputAbc,
     unitLength = "auto",
     onChangeUnitLength = null,
+    onCheckStrict = null,
 }) {
     const abcPanel = document.createElement("div");
     abcPanel.className = "ss2-panel ss2-panel-output ss2-panel-dawabc";
@@ -841,6 +913,11 @@ export function renderDawAbcDrawer({
 
     const hdrRight = document.createElement("div");
     hdrRight.className = "ss2-hdr-right";
+
+    if (typeof onCheckStrict === "function") {
+        const strictCtrl = makeStrictCheckControl({ getText: () => outputAbc, onCheckStrict });
+        hdrRight.appendChild(strictCtrl.btn);
+    }
 
     const copyBtn = document.createElement("button");
     copyBtn.className = "ss2-btn tiny";
@@ -901,7 +978,7 @@ export function renderDawAbcDrawer({
     return abcPanel;
 }
 
-export function renderStemAbcDrawer({ kind = "instrumental", abcText = "" }) {
+export function renderStemAbcDrawer({ kind = "instrumental", abcText = "", onCheckStrict = null }) {
     const isInst = kind === "instrumental";
     const isChords = kind === "chords";
     const title = isInst ? "Instrumental Only ABC" : (isChords ? "Chords Only ABC" : "Vocal Only ABC");
@@ -933,6 +1010,10 @@ export function renderStemAbcDrawer({ kind = "instrumental", abcText = "" }) {
 
     const hdrRight = document.createElement("div");
     hdrRight.className = "ss2-hdr-right";
+    if (typeof onCheckStrict === "function") {
+        const strictCtrl = makeStrictCheckControl({ getText: () => abcText, onCheckStrict });
+        hdrRight.appendChild(strictCtrl.btn);
+    }
     const copyBtn = document.createElement("button");
     copyBtn.className = "ss2-btn tiny";
     copyBtn.textContent = "📋 Copy ABC";

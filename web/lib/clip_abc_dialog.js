@@ -3,6 +3,7 @@ import { api } from "../../../scripts/api.js";
 import {
     CLIP_ABC_IMPORT_MODES,
     CLIP_ABC_TRACKS,
+    LLM_PROMPT_PRESETS,
     applyClipAbcImport,
     barsToAbc,
     buildLlmPrompt,
@@ -20,6 +21,8 @@ const CHORD_PREVIEW_IVS = {
 };
 
 let dialogAudioCtx = null;
+let rememberedLlmDirection = "";
+let rememberedIncludeArrangementContext = false;
 
 function ensureDialogAudio() {
     const AudioCtx = window.AudioContext || window.webkitAudioContext;
@@ -164,6 +167,30 @@ function injectClipAbcDialogStyles() {
             color: #fde68a;
         }
         .cabc-mismatch-item { line-height: 1.35; }
+        .cabc-fix-section {
+            display: flex;
+            flex-direction: column;
+            gap: 4px;
+            padding: 6px;
+            background: #0e1a14;
+            border: 1px solid #166534;
+            border-radius: 5px;
+        }
+        .cabc-fix-title { font-size: 10px; font-weight: 700; color: #86efac; text-transform: uppercase; letter-spacing: 0.3px; }
+        .cabc-fix-list {
+            display: flex;
+            flex-direction: column;
+            gap: 2px;
+            max-height: 110px;
+            overflow-y: auto;
+            padding: 3px 5px;
+            background: #0b0e14;
+            border: 1px solid #2c3448;
+            border-radius: 4px;
+            font-size: 11px;
+            color: #bbf7d0;
+            line-height: 1.35;
+        }
         .cabc-dot {
             width: 8px;
             height: 8px;
@@ -265,6 +292,7 @@ export function showAbcMismatchDialog({
     mismatches = [],
     actionLabel = "Import anyway (best-effort)",
     cancelLabel = "Cancel",
+    normalizeResult = null,
 }) {
     injectClipAbcDialogStyles();
     return new Promise((resolve) => {
@@ -301,10 +329,53 @@ export function showAbcMismatchDialog({
                 list.appendChild(item);
             }
         }
+        body.appendChild(list);
+
+        const changes = Array.isArray(normalizeResult?.changes) ? normalizeResult.changes : [];
+        const remaining = Array.isArray(normalizeResult?.remaining_mismatches)
+            ? normalizeResult.remaining_mismatches
+            : (Array.isArray(normalizeResult?.mismatches) ? normalizeResult.mismatches : []);
+        let fixSection = null;
+        if (normalizeResult) {
+            fixSection = document.createElement("div");
+            fixSection.className = "cabc-fix-section";
+            const fixTitle = document.createElement("div");
+            fixTitle.className = "cabc-fix-title";
+            fixTitle.textContent = changes.length
+                ? `Safe fixes available (${changes.length})`
+                : "Safe fixes available (none)";
+            fixSection.appendChild(fixTitle);
+            if (changes.length) {
+                const fixList = document.createElement("div");
+                fixList.className = "cabc-fix-list";
+                for (const ch of changes) {
+                    const item = document.createElement("div");
+                    item.textContent = `• ${typeof ch === "string" ? ch : (ch?.message || ch?.code || String(ch))}`;
+                    fixList.appendChild(item);
+                }
+                fixSection.appendChild(fixList);
+            }
+            const remNote = document.createElement("div");
+            remNote.className = "cabc-mono-note";
+            if (!changes.length) {
+                remNote.textContent = "No safe automatic fixes are available for these items — edit the ABC or use best-effort import.";
+            } else if (remaining.length) {
+                remNote.textContent = `After normalization, ${remaining.length} non-conforming item(s) remain — Normalize & Import will continue best-effort for those.`;
+                remNote.title = remaining.slice(0, 12).map((m) => `• ${typeof m === "string" ? m : (m?.message || m?.code || "")}`).join("\n");
+                remNote.style.color = "#fcd34d";
+            } else {
+                remNote.textContent = "After normalization, the ABC will be strict SheetSage2-compatible.";
+                remNote.style.color = "#86efac";
+            }
+            fixSection.appendChild(remNote);
+            body.appendChild(fixSection);
+        }
+
         const note = document.createElement("div");
         note.className = "cabc-mono-note";
         note.textContent = "Best-effort import may skip, collapse, or approximate unsupported notation. Cancel to edit the ABC manually.";
-        body.append(list, note);
+        body.appendChild(note);
+
         const footer = document.createElement("div");
         footer.className = "cabc-footer";
         const cancelBtn = document.createElement("button");
@@ -313,9 +384,21 @@ export function showAbcMismatchDialog({
         cancelBtn.textContent = cancelLabel;
         const okBtn = document.createElement("button");
         okBtn.type = "button";
-        okBtn.className = "ss2-btn primary";
+        okBtn.className = "ss2-btn";
         okBtn.textContent = actionLabel;
-        footer.append(cancelBtn, okBtn);
+        const normalizeBtn = document.createElement("button");
+        normalizeBtn.type = "button";
+        normalizeBtn.className = "ss2-btn primary";
+        normalizeBtn.textContent = "✨ Normalize & Import";
+        normalizeBtn.title = "Apply the safe fixes shown above, then import (remaining unsupported items are handled best-effort)";
+        normalizeBtn.style.display = changes.length ? "" : "none";
+        if (changes.length) {
+            okBtn.className = "ss2-btn";
+            normalizeBtn.className = "ss2-btn primary";
+        } else {
+            okBtn.className = "ss2-btn primary";
+        }
+        footer.append(cancelBtn, okBtn, normalizeBtn);
         modal.append(head, body, footer);
         overlay.appendChild(modal);
         document.body.appendChild(overlay);
@@ -332,14 +415,15 @@ export function showAbcMismatchDialog({
             if (e.key === "Escape") {
                 e.preventDefault();
                 e.stopPropagation();
-                finish(false);
+                finish("cancel");
             }
         };
         document.addEventListener("keydown", onKey, true);
-        overlay.onclick = (e) => { if (e.target === overlay) finish(false); };
-        cancelBtn.onclick = () => finish(false);
-        okBtn.onclick = () => finish(true);
-        okBtn.focus();
+        overlay.onclick = (e) => { if (e.target === overlay) finish("cancel"); };
+        cancelBtn.onclick = () => finish("cancel");
+        okBtn.onclick = () => finish("best_effort");
+        normalizeBtn.onclick = () => finish("normalize");
+        (changes.length ? normalizeBtn : okBtn).focus();
     });
 }
 
@@ -733,12 +817,15 @@ export function openClipAbcImportDialog({
     };
     checkBtn.onclick = () => runCheck();
 
-    const computeProposed = () => {
-        if (!isCheckedForCurrentText()) throw new Error("Click Check ABC first so the current notation is validated.");
+    const computeProposed = (dataOverride = null) => {
+        const data = dataOverride || checkResult;
+        if (!data || (!dataOverride && !isCheckedForCurrentText())) {
+            throw new Error("Click Check ABC first so the current notation is validated.");
+        }
         const mode = modeSel.value;
         return applyClipAbcImport({
             bars: baseBars,
-            incomingBars: checkResult.bars_json || [],
+            incomingBars: data.bars_json || [],
             mode,
             startBar: Math.max(1, Math.floor(Number(startBarInp.value) || 1)),
             playheadQ: playhead,
@@ -747,9 +834,27 @@ export function openClipAbcImportDialog({
             includeVocal: trackChecks.vocal.checked,
             matchKey: matchKeyChk.checked,
             targetKey: activeKey,
-            incomingKey: checkResult.key || "C",
+            incomingKey: data.key || "C",
             bpm,
         });
+    };
+
+    const fetchNormalizePreview = async () => {
+        const txt = ta.value.trim();
+        try {
+            const resp = await api.fetchApi("/sheetsage2_abc_editor/normalize_abc_import", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ abc_text: txt, clip_mode: true }),
+            });
+            let data = {};
+            try { data = await resp.json(); } catch (_) {}
+            if (!resp.ok || !data?.valid) return null;
+            return data;
+        } catch (err) {
+            console.warn("ABC normalize preview failed:", err);
+            return null;
+        }
     };
 
     previewBtn.onclick = () => {
@@ -770,11 +875,8 @@ export function openClipAbcImportDialog({
 
     importBtn.onclick = async () => {
         if (busy) return;
-        let proposed = null;
-        try {
-            proposed = computeProposed();
-        } catch (err) {
-            setStatus(statusEl, "error", "✕ " + (err?.message || err));
+        if (!isCheckedForCurrentText()) {
+            setStatus(statusEl, "error", "Click Check ABC first so the current notation is validated.");
             return;
         }
         const mode = modeSel.value;
@@ -789,18 +891,36 @@ export function openClipAbcImportDialog({
             }
         }
         const mismatches = Array.isArray(checkResult?.mismatches) ? checkResult.mismatches : [];
+        let effectiveData = checkResult;
         if (mismatches.length) {
-            const proceed = await showAbcMismatchDialog({
+            const normalizeResult = await fetchNormalizePreview();
+            const action = await showAbcMismatchDialog({
                 title: "Import ABC — non-conforming notation",
                 summary: `${mismatches.length} non-conforming item(s) found. Best-effort import may skip, collapse, or approximate unsupported notation.`,
                 mismatches,
                 actionLabel: "Import anyway (best-effort)",
                 cancelLabel: "Cancel",
+                normalizeResult,
             });
-            if (!proceed) {
+            if (action === "cancel") {
                 setStatus(statusEl, "info", "Import cancelled — adjust the ABC and check again.");
                 return;
             }
+            if (action === "normalize") {
+                if (!normalizeResult?.abc_text || normalizeResult.valid === false) {
+                    setStatus(statusEl, "error", "✕ Could not normalize ABC for import.");
+                    return;
+                }
+                effectiveData = normalizeResult;
+                setStatus(statusEl, "info", "Applying safe fixes, then importing...");
+            }
+        }
+        let proposed = null;
+        try {
+            proposed = computeProposed(effectiveData);
+        } catch (err) {
+            setStatus(statusEl, "error", "✕ " + (err?.message || err));
+            return;
         }
         busy = true;
         stopPreviewAudio();
@@ -860,6 +980,8 @@ export function openClipAbcExportDialog({
     key = "C",
     selectedNotes = null,
     onStatus = null,
+    arrangementClips = [],
+    currentClipId = null,
 }) {
     const info = summarizeClipBars(bars);
     const shell = createDialogShell(
@@ -947,10 +1069,46 @@ export function openClipAbcExportDialog({
     const llmTtl = document.createElement("div");
     llmTtl.className = "cabc-section-title";
     llmTtl.textContent = "LLM prompt (optional musical direction)";
+    const clipsForContext = Array.isArray(arrangementClips) ? arrangementClips.filter((c) => c && typeof c === "object") : [];
+    const presetRow = document.createElement("div");
+    presetRow.className = "cabc-row";
+    const presetLbl = document.createElement("span");
+    presetLbl.textContent = "Presets:";
+    presetLbl.style.color = "#cbd5e1";
+    presetLbl.style.fontSize = "11px";
+    presetRow.appendChild(presetLbl);
     const dirTa = document.createElement("textarea");
     dirTa.className = "cabc-textarea cabc-direction";
     dirTa.spellcheck = false;
     dirTa.placeholder = "Optional request for an LLM, e.g. Keep the chords. Write a short guitar answer in the gaps between vocal phrases. Return only V: Ins.";
+    dirTa.value = rememberedLlmDirection;
+    dirTa.oninput = () => { rememberedLlmDirection = dirTa.value; };
+    for (const preset of LLM_PROMPT_PRESETS) {
+        const pb = document.createElement("button");
+        pb.type = "button";
+        pb.className = "ss2-btn tiny";
+        pb.textContent = preset.label;
+        pb.title = `Set musical direction: ${preset.text}`;
+        pb.onclick = () => {
+            dirTa.value = preset.text;
+            rememberedLlmDirection = preset.text;
+            setStatus(statusEl, "info", `Preset loaded: ${preset.label} — edit it or click Copy LLM Prompt.`);
+            try { dirTa.focus(); } catch (_) {}
+        };
+        presetRow.appendChild(pb);
+    }
+    const ctxLbl = document.createElement("label");
+    ctxLbl.className = `cabc-check${clipsForContext.length ? "" : " disabled"}`;
+    const ctxChk = document.createElement("input");
+    ctxChk.type = "checkbox";
+    ctxChk.checked = clipsForContext.length ? rememberedIncludeArrangementContext : false;
+    ctxChk.disabled = clipsForContext.length === 0;
+    ctxChk.onchange = () => { rememberedIncludeArrangementContext = ctxChk.checked; };
+    const ctxTxt = document.createElement("span");
+    ctxTxt.textContent = clipsForContext.length
+        ? `Include arrangement section map (${clipsForContext.length} clip${clipsForContext.length === 1 ? "" : "s"}) in LLM prompt`
+        : "Include arrangement section map (no clip list available)";
+    ctxLbl.append(ctxChk, ctxTxt);
     const llmRow = document.createElement("div");
     llmRow.className = "cabc-row";
     const copyPromptBtn = document.createElement("button");
@@ -960,7 +1118,7 @@ export function openClipAbcExportDialog({
     const llmNote = document.createElement("div");
     llmNote.className = "cabc-mono-note";
     llmNote.textContent = "The editor doesn't contact a model or queue a generation — it only copies the prompt to your clipboard.";
-    llmSec.append(llmTtl, dirTa, llmRow, llmNote);
+    llmSec.append(llmTtl, presetRow, dirTa, ctxLbl, llmRow, llmNote);
     shell.body.appendChild(llmSec);
 
     const statusEl = document.createElement("div");
@@ -1008,12 +1166,17 @@ export function openClipAbcExportDialog({
     };
     copyPromptBtn.onclick = async () => {
         try {
+            rememberedLlmDirection = dirTa.value || "";
+            rememberedIncludeArrangementContext = ctxChk.checked;
             const prompt = buildLlmPrompt({
                 bars,
                 clipLabel,
                 bpm: tempo,
                 key: activeKey,
                 direction: dirTa.value || "",
+                includeContext: ctxChk.checked && clipsForContext.length > 0,
+                arrangementClips: clipsForContext,
+                currentClipId,
             });
             const ok = await copyTextToClipboard(prompt);
             if (ok) {

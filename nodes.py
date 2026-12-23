@@ -35,6 +35,7 @@ from .abc_theory import (
     mirror_measures,
     neutralize_section_label,
     normalize_key_name,
+    normalize_abc_import,
     parse_abc,
     parse_duration_str,
     rebar_measures,
@@ -1776,6 +1777,22 @@ if HAS_COMFY_SERVER:
             return web.json_response(result)
         except Exception as exc:
             return web.json_response({"error": f"Could not analyze ABC: {exc}"}, status=400)
+
+    @PromptServer.instance.routes.post("/sheetsage2_abc_editor/normalize_abc_import")
+    async def normalize_abc_import_route(request: web.Request) -> web.Response:
+        try:
+            body = await request.json()
+        except Exception as exc:
+            return web.json_response({"error": f"Invalid JSON: {exc}"}, status=400)
+        try:
+            abc_text = str(body.get("abc_text") or "")
+            clip_mode = bool(body.get("clip_mode", True))
+            result = normalize_abc_import(abc_text, clip_mode=clip_mode)
+            if not result.get("valid", True):
+                return web.json_response(result, status=400)
+            return web.json_response(result)
+        except Exception as exc:
+            return web.json_response({"error": f"Could not normalize ABC: {exc}"}, status=400)
 
     @PromptServer.instance.routes.post("/sheetsage2_abc_editor/split_abc_sections")
     async def split_abc_sections_route(request: web.Request) -> web.Response:

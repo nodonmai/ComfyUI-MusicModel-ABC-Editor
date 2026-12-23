@@ -9,6 +9,7 @@ import {
 } from "./lib/params_panel.js";
 import { openPianoRollModal } from "./lib/pianoroll.js";
 import { showAbcMismatchDialog } from "./lib/clip_abc_dialog.js";
+import { listWholeAbcSources } from "./lib/clip_abc.js";
 import {
     COLLAPSIBLE_SECTION_IDS,
     DEFAULT_SECTION_ORDER,
@@ -1826,6 +1827,24 @@ app.registerExtension({
                 updateImportStatus();
             };
 
+            const checkAbcStrict = async (abcText, clipMode = false) => {
+                try {
+                    const resp = await api.fetchApi("/sheetsage2_abc_editor/parse_clip_abc", {
+                        method: "POST",
+                        headers: { "Content-Type": "application/json" },
+                        body: JSON.stringify({ abc_text: String(abcText || ""), clip_mode: Boolean(clipMode) }),
+                    });
+                    let data = {};
+                    try { data = await resp.json(); } catch (_) {}
+                    if (!resp.ok || !data?.valid) {
+                        return { valid: false, error: data?.error || "ABC strict check failed." };
+                    }
+                    return data;
+                } catch (err) {
+                    return { valid: false, error: String(err?.message || err) };
+                }
+            };
+
             const importAbcFile = () => {
                 const inp = document.createElement("input");
                 inp.type = "file";
@@ -1875,17 +1894,49 @@ app.registerExtension({
                             return;
                         }
                         const mismatches = Array.isArray(strictData?.mismatches) ? strictData.mismatches : [];
+                        let importText = rawText;
+                        let importValidation = data;
                         if (mismatches.length) {
-                            const proceed = await showAbcMismatchDialog({
+                            let normalizeResult = null;
+                            try {
+                                const nResp = await api.fetchApi("/sheetsage2_abc_editor/normalize_abc_import", {
+                                    method: "POST",
+                                    headers: { "Content-Type": "application/json" },
+                                    body: JSON.stringify({ abc_text: rawText, clip_mode: false }),
+                                });
+                                let nData = {};
+                                try { nData = await nResp.json(); } catch (_) {}
+                                if (nResp.ok && nData?.valid !== false) normalizeResult = nData;
+                            } catch (normErr) {
+                                console.warn("ABC normalize preview failed:", normErr);
+                            }
+                            const action = await showAbcMismatchDialog({
                                 title: `Import ABC — ${file.name}`,
                                 summary: `${mismatches.length} non-conforming item(s) found outside the SheetSage2 / Yue2 / ACE Flash v1-safe ABC subset.`,
                                 mismatches,
                                 actionLabel: "Import anyway (best-effort)",
                                 cancelLabel: "Cancel",
+                                normalizeResult,
                             });
-                            if (!proceed) return;
+                            if (action === "cancel") return;
+                            if (action === "normalize") {
+                                if (!normalizeResult?.abc_text || normalizeResult.valid === false) {
+                                    alert("Could not normalize ABC for import.");
+                                    return;
+                                }
+                                importText = normalizeResult.abc_text;
+                                importValidation = {
+                                    valid: true,
+                                    sections: normalizeResult.sections,
+                                    bars: normalizeResult.bars,
+                                    title: normalizeResult.title,
+                                    bpm: normalizeResult.bpm,
+                                    key: normalizeResult.key,
+                                    warnings: normalizeResult.warnings || [],
+                                };
+                            }
                         }
-                        openAbcImportModal({ rawText, filename: file.name, validation: data });
+                        openAbcImportModal({ rawText: importText, filename: file.name, validation: importValidation });
                     } catch (err) {
                         alert("Import ABC error: " + (err?.message || err));
                     }
@@ -1894,17 +1945,47 @@ app.registerExtension({
             };
 
             const exportAbc = () => {
-                const abcText = String(cachedPayload?.output_abc || "").trim();
-                if (!abcText) {
-                    alert("No DAW ABC output available yet — run Preview or queue the node once first.");
+                const sources = listWholeAbcSources({
+                    payload: cachedPayload || {},
+                    mainSourceAbc: cachedAbcInputs?.main || state.manual_abc_inputs?.main || "",
+                });
+                const firstNonEmpty = sources.find((s) => s.text) || null;
+                if (!firstNonEmpty) {
+                    alert("No ABC content available yet — run Preview or queue the node once first.");
                     return;
                 }
                 const rawTitle = String(state.header?.title || cachedPayload?.title || "sheetsage2_arrangement").trim() || "sheetsage2_arrangement";
                 const safeBase = rawTitle.replace(/[\\/:*?"<>|]+/g, "_").replace(/\s+/g, "_") || "sheetsage2_arrangement";
-                const { box, close } = createModalShell(
-                    "💾 Export ABC",
-                    `Current DAW output ABC · ${abcText.split("\n").length} lines · ${abcText.length} characters`
-                );
+                const { box, close, hint } = createModalShell("💾 Export ABC", "");
+
+                const srcSec = document.createElement("div");
+                srcSec.className = "ss2-import-section";
+                const srcTtl = document.createElement("div");
+                srcTtl.className = "ss2-import-section-title";
+                srcTtl.textContent = "ABC source";
+                const srcRow = document.createElement("div");
+                srcRow.className = "ss2-import-radio-row";
+                const sourceSel = document.createElement("select");
+                sourceSel.className = "ss2-select";
+                sourceSel.style.cssText = "width:auto;max-width:100%;font-size:11px;";
+                sourceSel.title = "Choose which ABC content to export: arranged DAW output, pure stems, or loaded Main source";
+                for (const src of sources) {
+                    const o = document.createElement("option");
+                    o.value = src.key;
+                    o.textContent = `${src.label}${src.text ? "" : " (empty)"}`;
+                    o.disabled = !src.text;
+                    if (src.key === firstNonEmpty.key) o.selected = true;
+                    sourceSel.appendChild(o);
+                }
+                const strictStatus = document.createElement("div");
+                strictStatus.className = "ss2-import-radio-note";
+                strictStatus.style.whiteSpace = "normal";
+                strictStatus.textContent = "Strict check: —";
+                strictStatus.title = "Non-blocking check against the strict SheetSage2 / Yue2 / ACE Flash v1-safe ABC subset";
+                sourceSel.value = firstNonEmpty.key;
+                srcRow.appendChild(sourceSel);
+                srcSec.append(srcTtl, srcRow, strictStatus);
+
                 const extSec = document.createElement("div");
                 extSec.className = "ss2-import-section";
                 const extTtl = document.createElement("div");
@@ -1934,29 +2015,116 @@ app.registerExtension({
                 nameTtl.textContent = "Filename preview";
                 const nameEl = document.createElement("div");
                 nameEl.className = "ss2-export-name";
-                const updateName = () => { nameEl.textContent = `${safeBase}.${abcRadio.checked ? "abc" : "txt"}`; };
-                abcRadio.onchange = updateName;
-                txtRadio.onchange = updateName;
-                updateName();
                 nameSec.append(nameTtl, nameEl);
-                box.append(extSec, nameSec);
+                box.append(srcSec, extSec, nameSec);
 
                 const footer = document.createElement("div");
                 footer.className = "ss2-lyrics-modal-footer";
+                const copyBtn = document.createElement("button");
+                copyBtn.type = "button"; copyBtn.className = "ss2-btn"; copyBtn.textContent = "📋 Copy ABC";
+                copyBtn.title = "Copy the selected ABC source to the clipboard";
+                copyBtn.style.marginRight = "auto";
                 const cancelBtn = document.createElement("button");
                 cancelBtn.type = "button"; cancelBtn.className = "ss2-btn"; cancelBtn.textContent = "Cancel";
                 const exportBtn = document.createElement("button");
                 exportBtn.type = "button"; exportBtn.className = "ss2-btn primary"; exportBtn.textContent = "💾 Export ABC";
-                footer.append(cancelBtn, exportBtn);
+                footer.append(copyBtn, cancelBtn, exportBtn);
                 box.appendChild(footer);
-                cancelBtn.onclick = close;
-                exportBtn.onclick = () => {
+
+                const getSelectedSource = () => sources.find((s) => s.key === sourceSel.value) || firstNonEmpty;
+                let strictCheckSeq = 0;
+                const refreshStrictStatus = async () => {
+                    const src = getSelectedSource();
+                    const text = src?.text || "";
+                    const seq = ++strictCheckSeq;
+                    if (!text) {
+                        strictStatus.textContent = "Strict check: —";
+                        strictStatus.style.color = "#94a3b8";
+                        strictStatus.title = "";
+                        return;
+                    }
+                    strictStatus.textContent = "⏳ Checking strict compatibility...";
+                    strictStatus.style.color = "#93c5fd";
+                    strictStatus.title = "";
+                    try {
+                        const res = await checkAbcStrict(text, false);
+                        if (seq !== strictCheckSeq) return;
+                        if (!res || res.valid === false) throw new Error(res?.error || "ABC check failed.");
+                        const mismatches = Array.isArray(res.mismatches) ? res.mismatches : [];
+                        if (res.strict_ok) {
+                            strictStatus.textContent = "✓ Strict-safe for SheetSage2 / Yue2 / ACE Flash v1";
+                            strictStatus.style.color = "#86efac";
+                            strictStatus.title = "No non-conforming notation detected.";
+                        } else {
+                            strictStatus.textContent = `⚠ ${mismatches.length} non-conforming strict item${mismatches.length === 1 ? "" : "s"} — export still allowed`;
+                            strictStatus.style.color = "#fcd34d";
+                            strictStatus.title = mismatches.slice(0, 10).map((m) => `• ${typeof m === "string" ? m : (m?.message || m?.code || "")}`).join("\n") +
+                                (mismatches.length > 10 ? `\n… and ${mismatches.length - 10} more` : "");
+                        }
+                    } catch (err) {
+                        if (seq !== strictCheckSeq) return;
+                        strictStatus.textContent = "⚠ Strict check unavailable: " + String(err?.message || err);
+                        strictStatus.style.color = "#fca5a5";
+                        strictStatus.title = String(err?.message || err);
+                    }
+                };
+                const updateDetails = () => {
+                    const src = getSelectedSource();
+                    const text = src?.text || "";
+                    const suffix = src?.suffix || "";
                     const ext = abcRadio.checked ? "abc" : "txt";
-                    const blob = new Blob([abcText.endsWith("\n") ? abcText : abcText + "\n"], { type: "text/plain;charset=utf-8" });
+                    hint.textContent = `${src?.label || "ABC"} · ${text ? `${text.split("\n").length} lines · ${text.length} characters` : "empty"}`;
+                    nameEl.textContent = `${safeBase}${suffix}.${ext}`;
+                    copyBtn.disabled = !text;
+                    exportBtn.disabled = !text;
+                };
+                sourceSel.onchange = () => { updateDetails(); refreshStrictStatus(); };
+                abcRadio.onchange = updateDetails;
+                txtRadio.onchange = updateDetails;
+                updateDetails();
+                refreshStrictStatus();
+
+                cancelBtn.onclick = close;
+                copyBtn.onclick = async () => {
+                    const src = getSelectedSource();
+                    const text = src?.text || "";
+                    if (!text) return;
+                    let ok = false;
+                    try {
+                        if (navigator.clipboard?.writeText) {
+                            await navigator.clipboard.writeText(text);
+                            ok = true;
+                        }
+                    } catch (_) {}
+                    if (!ok) {
+                        try {
+                            const ta = document.createElement("textarea");
+                            ta.value = text;
+                            ta.style.position = "fixed";
+                            ta.style.left = "-9999px";
+                            document.body.appendChild(ta);
+                            ta.select();
+                            ok = document.execCommand("copy");
+                            ta.remove();
+                        } catch (_) {}
+                    }
+                    if (ok) {
+                        copyBtn.textContent = "✓ Copied";
+                        setTimeout(() => { if (copyBtn.isConnected) copyBtn.textContent = "📋 Copy ABC"; }, 1000);
+                    } else {
+                        alert("Could not copy ABC to the clipboard.");
+                    }
+                };
+                exportBtn.onclick = () => {
+                    const src = getSelectedSource();
+                    const text = src?.text || "";
+                    if (!text) return;
+                    const ext = abcRadio.checked ? "abc" : "txt";
+                    const blob = new Blob([text.endsWith("\n") ? text : text + "\n"], { type: "text/plain;charset=utf-8" });
                     const url = URL.createObjectURL(blob);
                     const a = document.createElement("a");
                     a.href = url;
-                    a.download = `${safeBase}.${ext}`;
+                    a.download = `${safeBase}${src.suffix || ""}.${ext}`;
                     document.body.appendChild(a);
                     a.click();
                     a.remove();
@@ -2746,12 +2914,14 @@ app.registerExtension({
                                 sources: sourceBlocks,
                                 onDraftChange: (slot, v) => { manualAbcDrafts[slot] = v; },
                                 onValidateAbc: (slot, txt) => validateManualAbc(slot, txt),
+                                onCheckStrict: (txt) => checkAbcStrict(txt, false),
                             }));
                         }
                         if (showDawAbcDrawer) {
                             container.appendChild(renderDawAbcDrawer({
                                 outputAbc: cachedPayload?.output_abc || "",
                                 unitLength: String(state.header?.unit_length || "auto"),
+                                onCheckStrict: (txt) => checkAbcStrict(txt, false),
                                 onChangeUnitLength: (v) => {
                                     pushUndo();
                                     state.header.unit_length = v;
@@ -2779,18 +2949,21 @@ app.registerExtension({
                             container.appendChild(renderStemAbcDrawer({
                                 kind: "instrumental",
                                 abcText: cachedPayload?.instrumental_abc || "",
+                                onCheckStrict: (txt) => checkAbcStrict(txt, false),
                             }));
                         }
                         if (showChordsAbcDrawer) {
                             container.appendChild(renderStemAbcDrawer({
                                 kind: "chords",
                                 abcText: cachedPayload?.chords_abc || "",
+                                onCheckStrict: (txt) => checkAbcStrict(txt, false),
                             }));
                         }
                         if (showVocalAbcDrawer) {
                             container.appendChild(renderStemAbcDrawer({
                                 kind: "vocal",
                                 abcText: cachedPayload?.vocal_abc || "",
+                                onCheckStrict: (txt) => checkAbcStrict(txt, false),
                             }));
                         }
                     }

@@ -2567,6 +2567,225 @@ def analyze_abc_import(abc_text: str, clip_mode: bool = True) -> Dict[str, Any]:
     }
 
 
+def normalize_abc_import(abc_text: str, clip_mode: bool = True) -> Dict[str, Any]:
+    """Apply safe, previewable fixes for strict-import mismatches.
+
+    Safe fixes: drop %% / I: directives and w:/W: lyric lines, strip decorations
+    and unsupported inline fields, normalize chord spellings, quantize
+    non-integer L-unit durations, and pad incomplete bars with z rests.
+    Ambiguous constructs (repeats, tuplets, grace notes, extra voices, bracket
+    chords, etc.) are left untouched and reported as remaining mismatches.
+    """
+    original = analyze_abc_import(abc_text, clip_mode=clip_mode)
+    if not original.get("valid", False):
+        return {
+            **original,
+            "abc_text": "",
+            "changed": False,
+            "changes": [],
+            "remaining_mismatches": original.get("mismatches", []),
+            "original_mismatches": original.get("mismatches", []),
+        }
+
+    text = str(abc_text or "").replace("\r\n", "\n").replace("\r", "\n")
+    stats = {
+        "lyrics_lines": 0,
+        "directive_lines": 0,
+        "decorations": 0,
+        "inline_fields": 0,
+        "chord_spellings": 0,
+        "quantized_durations": 0,
+        "padded_bars": 0,
+    }
+    cur_meter = (4, 4)
+    cur_unit = 32
+    cur_key = "C"
+
+    def normalize_chords_in_text(s: str) -> str:
+        parts = re.split(r'("[^"]*")', s)
+        for i in range(1, len(parts), 2):
+            inner = parts[i][1:-1].strip()
+            parsed = parse_chord_symbol(inner)
+            if parsed is not None:
+                new_sym = spell_chord_symbol(parsed[0], parsed[1], parsed[2], cur_key)
+                if new_sym != inner:
+                    stats["chord_spellings"] += 1
+                    parts[i] = f'"{new_sym}"'
+        return "".join(parts)
+
+    def strip_unquoted(s: str, fn) -> str:
+        parts = re.split(r'("[^"]*")', s)
+        for i in range(0, len(parts), 2):
+            parts[i] = fn(parts[i])
+        return "".join(parts)
+
+    def strip_decorations(s: str) -> str:
+        def clean(seg: str) -> str:
+            for pat in (r"![^!]*!", r"\+[^+]*\+"):
+                seg, cnt = re.subn(pat, "", seg)
+                stats["decorations"] += cnt
+            return seg
+        return strip_unquoted(s, clean)
+
+    def strip_inline_fields(s: str) -> str:
+        def clean(seg: str) -> str:
+            def repl(m: re.Match) -> str:
+                if m.group(1).upper() in ("K", "M"):
+                    return m.group(0)
+                stats["inline_fields"] += 1
+                return ""
+            return re.sub(r"\[([A-Za-z]):[^\]]*\]", repl, seg)
+        return strip_unquoted(s, clean)
+
+    def quantize_units(units: Fraction) -> int:
+        if units.denominator == 1:
+            return int(units)
+        return max(1, int(math.floor(float(units) + 0.5)))
+
+    def normalize_bar_token(tok: str) -> str:
+        nonlocal cur_meter
+        if re.fullmatch(r"Z(\d+)?", tok):
+            return tok
+        unquoted = re.sub(r'"[^"]*"', '""', tok)
+        check = re.sub(r"\[[KM]:[^\]]*\]", "", unquoted)
+        if re.search(r"[:{}\[\]]|[<>]|\(\d|(^|[\s|])x(?=\d|[\s|/])", check):
+            # Unsupported construct in this bar: leave its timing untouched so
+            # the remaining mismatch stays visible after normalization.
+            return tok
+
+        out_parts: List[str] = []
+        pos = 0
+        total_units = Fraction(0, 1)
+        for m in _NOTE_OR_REST_RE.finditer(tok):
+            if m.start() > pos:
+                out_parts.append(tok[pos:m.start()])
+            pos = m.end()
+            orig = m.group(0)
+            if m.group("chord") is not None:
+                out_parts.append(orig)
+                continue
+            if m.group("inline") is not None:
+                inl = m.group("inline").strip()
+                if inl.startswith("M:"):
+                    cur_meter = _parse_meter(inl[2:])
+                out_parts.append(orig)
+                continue
+            if m.group("fullrest") is not None:
+                total_units = Fraction(cur_meter[0] * cur_unit, cur_meter[1])
+                out_parts.append(orig)
+                continue
+            if m.group("rest") is not None:
+                dur = Fraction(int(m.group("restdur") or "1"), 1)
+                if m.group("restfrac"):
+                    dur /= int(m.group("restfrac")[1:])
+                new_units = quantize_units(dur)
+                if new_units != dur:
+                    stats["quantized_durations"] += 1
+                total_units += Fraction(new_units, 1)
+                out_parts.append("z" + ("" if new_units == 1 else str(new_units)))
+                continue
+            if m.group("pitch") is not None:
+                dur = Fraction(int(m.group("dur") or "1"), 1)
+                if m.group("frac"):
+                    dur /= int(m.group("frac")[1:])
+                new_units = quantize_units(dur)
+                if new_units != dur:
+                    stats["quantized_durations"] += 1
+                total_units += Fraction(new_units, 1)
+                acc = m.group("acc") or ""
+                pitch = m.group("pitch")
+                octv = m.group("oct") or ""
+                tie = m.group("tie") or ""
+                out_parts.append(f"{acc}{pitch}{octv}{'' if new_units == 1 else str(new_units)}{tie}")
+                continue
+            out_parts.append(orig)
+        if pos < len(tok):
+            out_parts.append(tok[pos:])
+
+        expected = Fraction(cur_meter[0] * cur_unit, cur_meter[1])
+        if total_units < expected:
+            remainder = expected - total_units
+            if remainder > 0 and remainder.denominator == 1:
+                out_parts.append(_format_duration_token("z", int(remainder), is_rest=True, tie_end=False))
+                stats["padded_bars"] += 1
+        return "".join(out_parts)
+
+    out_lines: List[str] = []
+    for raw_line in text.split("\n"):
+        line = raw_line.rstrip()
+        stripped = line.strip()
+        if not stripped:
+            out_lines.append(line)
+            continue
+        if stripped.startswith("%%") or stripped.upper().startswith("I:"):
+            stats["directive_lines"] += 1
+            continue
+        if re.match(r"^[wW]:", stripped):
+            stats["lyrics_lines"] += 1
+            continue
+        if stripped.startswith("%"):
+            out_lines.append(line)
+            continue
+        fm = re.match(r"^([A-Za-z]):(.*)$", stripped)
+        if fm:
+            up = fm.group(1).upper()
+            rest = fm.group(2)
+            if up == "M":
+                cur_meter = _parse_meter(rest)
+            elif up == "L":
+                cur_unit = _parse_unit_len(rest)
+            elif up == "K":
+                cur_key = normalize_key_name(rest.split("%", 1)[0].strip())
+            out_lines.append(line)
+            continue
+
+        comment_pos = stripped.find("%")
+        music = stripped[:comment_pos].strip() if comment_pos >= 0 else stripped
+        suffix = stripped[comment_pos:] if comment_pos >= 0 else ""
+        if not music:
+            out_lines.append(line)
+            continue
+        music = strip_inline_fields(music)
+        music = strip_decorations(music)
+        music = normalize_chords_in_text(music)
+        out_segs: List[str] = []
+        for seg in music.split("|"):
+            tok = seg.strip()
+            out_segs.append(normalize_bar_token(tok) if tok else "")
+        new_line = "|".join(out_segs)
+        if comment_pos >= 0:
+            new_line = (new_line + " " + suffix).strip()
+        out_lines.append(new_line)
+
+    normalized_text = "\n".join(out_lines).strip() + "\n"
+    changes: List[str] = []
+    if stats["directive_lines"]:
+        changes.append(f"Removed {stats['directive_lines']} directive/instruction line(s) (%% / I:)")
+    if stats["lyrics_lines"]:
+        changes.append(f"Removed {stats['lyrics_lines']} lyric line(s) (w: / W:)")
+    if stats["decorations"]:
+        changes.append(f"Removed {stats['decorations']} decoration(s) (!...! / +...+)")
+    if stats["inline_fields"]:
+        changes.append(f"Removed {stats['inline_fields']} unsupported inline field(s)")
+    if stats["chord_spellings"]:
+        changes.append(f"Normalized {stats['chord_spellings']} chord symbol spelling(s)")
+    if stats["quantized_durations"]:
+        changes.append(f"Quantized {stats['quantized_durations']} non-integer duration(s) to the L-grid")
+    if stats["padded_bars"]:
+        changes.append(f"Padded {stats['padded_bars']} incomplete bar(s) with z rests")
+
+    after = analyze_abc_import(normalized_text, clip_mode=clip_mode)
+    result = dict(after)
+    result.update({
+        "abc_text": normalized_text,
+        "changed": bool(changes),
+        "changes": changes,
+        "remaining_mismatches": after.get("mismatches", []),
+        "original_mismatches": original.get("mismatches", []),
+    })
+    return result
+
+
 def extract_playback_data(sections: List[Section], bpm: int) -> Dict:
     sec_per_q = 60.0 / max(20, bpm)
     cur_t = 0.0

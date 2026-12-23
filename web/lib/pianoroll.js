@@ -2,6 +2,14 @@ import { api } from "../../../scripts/api.js";
 import { openChordPickerModal, openUserPresetsModal } from "./chord_picker.js";
 import { buildPresetOptions } from "./synth.js";
 import { copyClipLlmPrompt, openClipAbcExportDialog, openClipAbcImportDialog } from "./clip_abc_dialog.js";
+import {
+    addOrReplaceChordAtOffset,
+    applyChordPolicyToTargetBar,
+    extractChordProgression,
+    moveChordInBar,
+    pasteChordProgressionIntoBars,
+    removeChordAtOffset,
+} from "./clip_abc.js";
 
 const NOTE_NAMES = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"];
 const BLACK_PCS = new Set([1, 3, 6, 8, 10]);
@@ -9,6 +17,7 @@ const BLACK_PCS = new Set([1, 3, 6, 8, 10]);
 // Shared across every Piano Roll modal in this page/DAW so notes can be
 // copied/cut from one clip (or card) and pasted into another clip's piano roll.
 let sharedClipboardNotes = null;
+let sharedClipboardChords = null;
 
 const CHORD_QUAL_IVS = {
     "": [0, 4, 7],
@@ -292,6 +301,9 @@ function injectPianoRollStyles() {
         .ss2-pr-btn.voice-ins { background: #0d2233; border-color: #0284c7; color: #7dd3fc; }
         .ss2-pr-btn.voice-ins:hover { background: #113049; }
         .ss2-pr-btn.voice-ins.active { background: #0284c7; border-color: #38bdf8; color: #fff; }
+        .ss2-pr-btn.voice-chords { background: #2a2112; border-color: #b45309; color: #fde68a; }
+        .ss2-pr-btn.voice-chords:hover { background: #3a2c10; }
+        .ss2-pr-btn.voice-chords.active { background: #d97706; border-color: #fbbf24; color: #fff; }
         .ss2-pr-sel, .ss2-pr-inp {
             background: #0f1218;
             color: #f1f5f9;
@@ -357,19 +369,72 @@ function injectPianoRollStyles() {
             flex-shrink: 0;
         }
         .ss2-pr-endhere-btn:hover { background: #7f1d1d; border-color: #ef4444; color: #fff; }
+        .ss2-pr-bar-chords {
+            display: flex;
+            align-items: center;
+            gap: 2px;
+            min-width: 0;
+            margin-top: 1px;
+        }
+        .ss2-pr-chord-list {
+            display: flex;
+            align-items: center;
+            gap: 2px;
+            min-width: 0;
+            flex: 1 1 auto;
+            overflow-x: auto;
+            overflow-y: hidden;
+            scrollbar-width: none;
+        }
+        .ss2-pr-chord-list::-webkit-scrollbar { display: none; }
         .ss2-pr-chord-pill {
-            display: inline-block;
+            display: inline-flex;
+            align-items: center;
+            gap: 2px;
+            flex-shrink: 0;
             background: #272d3d;
             border: 1px solid #475569;
             color: #fbbf24;
             border-radius: 3px;
-            padding: 1px 6px;
+            padding: 1px 4px;
             font-weight: 700;
-            cursor: pointer;
-            font-size: 10px;
-            align-self: flex-start;
+            cursor: grab;
+            font-size: 9.5px;
+            line-height: 1.35;
+            white-space: nowrap;
         }
         .ss2-pr-chord-pill:hover { background: #374151; border-color: #fbbf24; }
+        .ss2-pr-chord-pill:active { cursor: grabbing; }
+        .ss2-pr-chord-del {
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            background: transparent;
+            border: none;
+            color: #fde68a;
+            opacity: 0.55;
+            font-size: 9px;
+            line-height: 1;
+            padding: 0 1px;
+            cursor: pointer;
+        }
+        .ss2-pr-chord-del:hover { opacity: 1; color: #fff; }
+        .ss2-pr-chord-add {
+            flex-shrink: 0;
+            background: #272d3d;
+            border: 1px dashed #b45309;
+            color: #fbbf24;
+            border-radius: 3px;
+            padding: 0 4px;
+            font-size: 10px;
+            font-weight: 700;
+            line-height: 15px;
+            cursor: pointer;
+        }
+        .ss2-pr-chord-add:hover { background: #3a2c10; border-color: #fbbf24; }
+        .ss2-pr-btn.chord-clip { background: #2a2112; border-color: #b45309; color: #fde68a; }
+        .ss2-pr-btn.chord-clip:hover { background: #3a2c10; }
+        .ss2-pr-btn.chord-clip:disabled { opacity: 0.4; cursor: default; }
         .ss2-pr-grid-row { flex: 1; display: flex; overflow: hidden; }
         .ss2-pr-keys-scroll {
             width: 62px;
@@ -541,6 +606,14 @@ export function openPianoRollModal({
             if (q + 1e-6 >= starts[i]) idx = i;
         }
         return idx + 1;
+    };
+
+    const fmtChordBeat = (bar, offsetQ) => {
+        const beatQ = 4 / (Number(bar?.meter_den) || 4);
+        const raw = Math.max(0, Number(offsetQ) || 0) / beatQ + 1;
+        const rounded = Math.round(raw * 100) / 100;
+        const label = Number.isInteger(rounded) ? String(rounded) : String(rounded).replace(/0+$/, "").replace(/\.$/, "");
+        return `beat ${label}`;
     };
 
     const updateTransportUI = () => {
@@ -915,9 +988,11 @@ export function openPianoRollModal({
 
     const xclipGroup = mkGroup("Cross Clip:", "ss2-pr-group-xclip", row2);
     const dupBtn = mkBtn("⧉ Duplicate", xclipGroup);
-    dupBtn.title = "Duplicate the selected voice notes from this clip into another DAW clip (or a new BLANK clip)";
+    dupBtn.title = "Duplicate the selected tracks/notes from this clip into another DAW clip (or a new BLANK clip)";
     const dupInsBtn = mkBtn("🎸", xclipGroup, "xclip-toggle voice-ins active");
     dupInsBtn.title = "Duplicate: include Instrumental notes (Cyan)";
+    const dupChordsBtn = mkBtn("🎼", xclipGroup, "xclip-toggle voice-chords");
+    dupChordsBtn.title = "Duplicate: include Chords (Amber) — off by default to preserve existing target chords";
     const dupVocalBtn = mkBtn("🎤", xclipGroup, "xclip-toggle voice-vocal active");
     dupVocalBtn.title = "Duplicate: include Vocal notes (Pink)";
     const dupToLbl = document.createElement("span");
@@ -930,9 +1005,11 @@ export function openPianoRollModal({
     xclipGroup.appendChild(dupToSel);
 
     const impBtn = mkBtn("📥 Import", xclipGroup);
-    impBtn.title = "Import the selected voice notes from another DAW clip into this clip";
+    impBtn.title = "Import the selected tracks/notes from another DAW clip into this clip";
     const impInsBtn = mkBtn("🎸", xclipGroup, "xclip-toggle voice-ins active");
     impInsBtn.title = "Import: include Instrumental notes (Cyan)";
+    const impChordsBtn = mkBtn("🎼", xclipGroup, "xclip-toggle voice-chords");
+    impChordsBtn.title = "Import: include Chords (Amber) — off by default to preserve existing target chords";
     const impVocalBtn = mkBtn("🎤", xclipGroup, "xclip-toggle voice-vocal active");
     impVocalBtn.title = "Import: include Vocal notes (Pink)";
     const impFromLbl = document.createElement("span");
@@ -943,6 +1020,46 @@ export function openPianoRollModal({
     impFromSel.className = "ss2-pr-sel ss2-pr-xclip-sel";
     impFromSel.title = "Source DAW clip to import notes from";
     xclipGroup.appendChild(impFromSel);
+
+    const xclipChordModeLbl = document.createElement("span");
+    xclipChordModeLbl.className = "ss2-pr-xclip-lbl";
+    xclipChordModeLbl.textContent = "chord mode:";
+    xclipChordModeLbl.title = "How copied chords are applied to target bars that already contain chords";
+    xclipGroup.appendChild(xclipChordModeLbl);
+    const xclipChordPolicySel = document.createElement("select");
+    xclipChordPolicySel.className = "ss2-pr-sel ss2-pr-xclip-sel";
+    xclipChordPolicySel.style.maxWidth = "205px";
+    xclipChordPolicySel.title = "Chord handling for Cross Clip Duplicate/Import: replace bar chords, fill empty bars only, or merge by offset";
+    for (const [val, lbl] of [
+        ["replace", "Replace bar chords"],
+        ["fill", "Fill empty bars only"],
+        ["merge", "Merge by offset"],
+    ]) {
+        const o = document.createElement("option");
+        o.value = val;
+        o.textContent = lbl;
+        xclipChordPolicySel.appendChild(o);
+    }
+    xclipGroup.appendChild(xclipChordPolicySel);
+
+    const xclipStartLbl = document.createElement("span");
+    xclipStartLbl.className = "ss2-pr-xclip-lbl";
+    xclipStartLbl.textContent = "start bar:";
+    xclipStartLbl.title = "Destination start bar (1-based) for Cross Clip Duplicate/Import";
+    xclipGroup.appendChild(xclipStartLbl);
+    const xclipStartBarInp = document.createElement("input");
+    xclipStartBarInp.type = "number";
+    xclipStartBarInp.className = "ss2-pr-inp";
+    xclipStartBarInp.min = "1";
+    xclipStartBarInp.step = "1";
+    xclipStartBarInp.value = "1";
+    xclipStartBarInp.style.width = "48px";
+    xclipStartBarInp.title = "Destination start bar (1-based) for Cross Clip Duplicate/Import; bars before this are left untouched";
+    xclipGroup.appendChild(xclipStartBarInp);
+    const xclipExtendBtn = mkBtn("⤢ Extend", xclipGroup, "xclip-toggle active");
+    xclipExtendBtn.title = "Cross Clip: extend target clip when source is longer (off = fit to current target length)";
+    const dupSelOnlyBtn = mkBtn("☑ Sel. only", xclipGroup, "xclip-toggle");
+    dupSelOnlyBtn.title = "Duplicate: copy only selected notes from the active Edit Mode voice (unselected notes become rests in the copied range; chords follow Chord mode)";
 
     const abcGroup = mkGroup("ABC:", "ss2-pr-group-abc", row2);
     const impAbcBtn = mkBtn("📂 Import ABC", abcGroup);
@@ -959,11 +1076,37 @@ export function openPianoRollModal({
 
     const crossClipState = {
         dupIns: true,
+        dupChords: false,
         dupVocal: true,
+        dupSelectedOnly: false,
         impIns: true,
+        impChords: false,
         impVocal: true,
+        chordPolicy: "replace",
+        startBar: 1,
+        extendTarget: true,
         clips: [],
         busy: false,
+    };
+
+    xclipChordPolicySel.onchange = () => {
+        crossClipState.chordPolicy = xclipChordPolicySel.value || "replace";
+    };
+    xclipStartBarInp.oninput = () => {
+        crossClipState.startBar = Math.max(1, Math.floor(Number(xclipStartBarInp.value) || 1));
+    };
+    xclipStartBarInp.onchange = () => {
+        const v = Math.max(1, Math.floor(Number(xclipStartBarInp.value) || 1));
+        crossClipState.startBar = v;
+        xclipStartBarInp.value = String(v);
+    };
+    xclipExtendBtn.onclick = () => {
+        crossClipState.extendTarget = !crossClipState.extendTarget;
+        updateCrossClipButtons();
+    };
+    dupSelOnlyBtn.onclick = () => {
+        crossClipState.dupSelectedOnly = !crossClipState.dupSelectedOnly;
+        updateCrossClipButtons();
     };
 
     const applyImportedClipBars = ({ bars: newBars, isDraft: asDraft, statusText }) => {
@@ -1010,6 +1153,8 @@ export function openPianoRollModal({
             bpm,
             key: activeKey,
             selectedNotes: new Set(selectedNotes),
+            arrangementClips: typeof getDawClips === "function" ? (getDawClips() || []) : [],
+            currentClipId,
             onStatus: (kind, msg) => { if (msg) updateSelStatus(msg); },
         });
     };
@@ -1403,11 +1548,15 @@ export function openPianoRollModal({
 
     const updateCrossClipButtons = () => {
         dupInsBtn.classList.toggle("active", crossClipState.dupIns);
+        dupChordsBtn.classList.toggle("active", crossClipState.dupChords);
         dupVocalBtn.classList.toggle("active", crossClipState.dupVocal);
         impInsBtn.classList.toggle("active", crossClipState.impIns);
+        impChordsBtn.classList.toggle("active", crossClipState.impChords);
         impVocalBtn.classList.toggle("active", crossClipState.impVocal);
-        const hasDupVoice = crossClipState.dupIns || crossClipState.dupVocal;
-        const hasImpVoice = crossClipState.impIns || crossClipState.impVocal;
+        xclipExtendBtn.classList.toggle("active", crossClipState.extendTarget);
+        dupSelOnlyBtn.classList.toggle("active", crossClipState.dupSelectedOnly);
+        const hasDupVoice = crossClipState.dupIns || crossClipState.dupChords || crossClipState.dupVocal;
+        const hasImpVoice = crossClipState.impIns || crossClipState.impChords || crossClipState.impVocal;
         dupBtn.disabled = crossClipState.busy || !hasDupVoice || !dupToSel.value;
         impBtn.disabled = crossClipState.busy || !hasImpVoice || !impFromSel.value || crossClipState.clips.length === 0;
     };
@@ -1457,9 +1606,18 @@ export function openPianoRollModal({
     const duplicateToTargetClip = async () => {
         if (crossClipState.busy) return;
         const includeIns = crossClipState.dupIns;
+        const includeChords = crossClipState.dupChords;
         const includeVocal = crossClipState.dupVocal;
-        if (!includeIns && !includeVocal) {
-            updateSelStatus("Cross Clip: enable 🎸 Instrumental and/or 🎤 Vocal first");
+        const selectedOnly = crossClipState.dupSelectedOnly;
+        const extendTarget = crossClipState.extendTarget;
+        const chordPolicy = crossClipState.chordPolicy || xclipChordPolicySel.value || "replace";
+        const startOffset = Math.max(0, Math.floor(Number(crossClipState.startBar) || 1) - 1);
+        if (!includeIns && !includeChords && !includeVocal) {
+            updateSelStatus("Cross Clip: enable 🎸 Instrumental, 🎼 Chords and/or 🎤 Vocal first");
+            return;
+        }
+        if (selectedOnly && selectedNotes.size === 0) {
+            updateSelStatus("Cross Clip: no notes selected to duplicate — select notes first or turn ☑ Sel. only off");
             return;
         }
         const targetId = dupToSel.value;
@@ -1467,19 +1625,34 @@ export function openPianoRollModal({
             updateSelStatus("Cross Clip: choose a destination clip in the 'to:' dropdown");
             return;
         }
+        const sourceBars = bars.map((b) => ({
+            ...b,
+            chords: cloneNoteList(b.chords),
+            vocal_notes: includeVocal ? cloneNoteList((b.vocal_notes || []).filter((n) => !selectedOnly || selectedNotes.has(n))) : [],
+            ins_notes: includeIns ? cloneNoteList((b.ins_notes || []).filter((n) => !selectedOnly || selectedNotes.has(n))) : [],
+        }));
+        if (selectedOnly && !sourceBars.some((b) => b.vocal_notes.length + b.ins_notes.length)) {
+            const hasChords = includeChords && sourceBars.some((b) => b.chords.length > 0);
+            if (!hasChords) {
+                updateSelStatus("Cross Clip: selected notes are not in the enabled note lanes — enable the matching lane or change the selection");
+                return;
+            }
+        }
         crossClipState.busy = true;
         updateCrossClipButtons();
-        const voiceLabel = [includeIns ? "🎸 Instrumental" : null, includeVocal ? "🎤 Vocal" : null].filter(Boolean).join(" + ");
+        const voiceLabel = [includeIns ? "🎸 Instrumental" : null, includeChords ? "🎼 Chords" : null, includeVocal ? "🎤 Vocal" : null].filter(Boolean).join(" + ");
         try {
-            const lastSourceBar = bars[bars.length - 1] || { meter_num: 4, meter_den: 4, key: activeKey || "C", bpm };
+            const sourceLen = sourceBars.length;
+            const lastSourceBar = sourceBars[sourceLen - 1] || { meter_num: 4, meter_den: 4, key: activeKey || "C", bpm };
             if (targetId === "__new_blank__") {
                 if (typeof createBlankDawClip !== "function") throw new Error("Cross-clip blank creation is unavailable.");
-                const barCount = Math.max(8, bars.length);
+                const barCount = Math.max(8, startOffset + sourceLen);
                 const newBars = [];
                 for (let i = 0; i < barCount; i++) {
-                    const sb = bars[i];
+                    const srcIdx = i - startOffset;
+                    const sb = srcIdx >= 0 && srcIdx < sourceLen ? sourceBars[srcIdx] : null;
                     const settings = sb || lastSourceBar;
-                    newBars.push({
+                    const nb = {
                         meter_num: settings.meter_num || 4,
                         meter_den: settings.meter_den || 4,
                         key: settings.key || activeKey || "C",
@@ -1487,7 +1660,9 @@ export function openPianoRollModal({
                         chords: [],
                         vocal_notes: includeVocal && sb ? cloneNoteList(sb.vocal_notes) : [],
                         ins_notes: includeIns && sb ? cloneNoteList(sb.ins_notes) : [],
-                    });
+                    };
+                    if (includeChords && sb) applyChordPolicyToTargetBar(nb, sb.chords, "replace");
+                    newBars.push(nb);
                 }
                 const created = await createBlankDawClip(newBars);
                 refreshCrossClipChoices();
@@ -1495,7 +1670,7 @@ export function openPianoRollModal({
                     dupToSel.value = created.id;
                     updateCrossClipButtons();
                 }
-                updateSelStatus(`⧉ Duplicated ${voiceLabel} notes → new BLANK clip (${barCount} bars)`);
+                updateSelStatus(`⧉ Duplicated ${voiceLabel}${selectedOnly ? " (selected only)" : ""} → new BLANK clip (${barCount} bars${startOffset ? `, from Bar ${startOffset + 1}` : ""})`);
             } else {
                 if (typeof fetchClipBarsById !== "function" || typeof saveDawClipBarsById !== "function") {
                     throw new Error("Cross-clip editing is unavailable.");
@@ -1508,29 +1683,39 @@ export function openPianoRollModal({
                     vocal_notes: cloneNoteList(b.vocal_notes),
                     ins_notes: cloneNoteList(b.ins_notes),
                 }));
-                const newLen = Math.max(targetBars.length, bars.length);
-                for (let i = 0; i < newLen; i++) {
-                    const sb = bars[i];
-                    if (targetBars[i]) {
-                        if (includeVocal) targetBars[i].vocal_notes = sb ? cloneNoteList(sb.vocal_notes) : [];
-                        if (includeIns) targetBars[i].ins_notes = sb ? cloneNoteList(sb.ins_notes) : [];
-                    } else {
-                        const settings = sb || lastSourceBar;
-                        targetBars.push({
-                            meter_num: settings.meter_num || 4,
-                            meter_den: settings.meter_den || 4,
-                            key: settings.key || activeKey || "C",
-                            bpm: settings.bpm || bpm,
-                            chords: [],
-                            vocal_notes: includeVocal && sb ? cloneNoteList(sb.vocal_notes) : [],
-                            ins_notes: includeIns && sb ? cloneNoteList(sb.ins_notes) : [],
-                        });
-                    }
+                const existingLen = targetBars.length;
+                if (!extendTarget && startOffset >= existingLen) {
+                    updateSelStatus(`Cross Clip: start Bar ${startOffset + 1} is beyond target clip (${existingLen} bar${existingLen === 1 ? "" : "s"}) — enable ⤢ Extend or lower Start bar`);
+                    return;
+                }
+                const finalLen = extendTarget ? Math.max(existingLen, startOffset + sourceLen) : existingLen;
+                for (let i = startOffset; i < Math.min(existingLen, finalLen); i++) {
+                    const srcIdx = i - startOffset;
+                    const sb = srcIdx >= 0 && srcIdx < sourceLen ? sourceBars[srcIdx] : null;
+                    if (includeVocal) targetBars[i].vocal_notes = sb ? cloneNoteList(sb.vocal_notes) : [];
+                    if (includeIns) targetBars[i].ins_notes = sb ? cloneNoteList(sb.ins_notes) : [];
+                    if (includeChords) applyChordPolicyToTargetBar(targetBars[i], sb ? sb.chords : [], chordPolicy);
+                }
+                for (let i = existingLen; i < finalLen; i++) {
+                    const srcIdx = i - startOffset;
+                    const sb = srcIdx >= 0 && srcIdx < sourceLen ? sourceBars[srcIdx] : null;
+                    const settings = sb || targetBars[targetBars.length - 1] || lastSourceBar;
+                    const nb = {
+                        meter_num: settings.meter_num || 4,
+                        meter_den: settings.meter_den || 4,
+                        key: settings.key || activeKey || "C",
+                        bpm: settings.bpm || bpm,
+                        chords: [],
+                        vocal_notes: includeVocal && sb ? cloneNoteList(sb.vocal_notes) : [],
+                        ins_notes: includeIns && sb ? cloneNoteList(sb.ins_notes) : [],
+                    };
+                    if (includeChords && sb) applyChordPolicyToTargetBar(nb, sb.chords, "replace");
+                    targetBars.push(nb);
                 }
                 await saveDawClipBarsById(targetId, targetBars);
                 refreshCrossClipChoices();
                 const destLabel = targetInfo ? (targetInfo.isBlank ? "BLANK" : `% ${targetInfo.label}`) : "clip";
-                updateSelStatus(`⧉ Duplicated ${voiceLabel} notes → ${destLabel} (${targetBars.length} bars)`);
+                updateSelStatus(`⧉ Duplicated ${voiceLabel}${selectedOnly ? " (selected only)" : ""} → ${destLabel} (${targetBars.length} bars${startOffset ? `, from Bar ${startOffset + 1}` : ""}${extendTarget ? "" : " · fit to target"})`);
             }
         } catch (err) {
             console.warn("Cross Clip duplicate failed:", err);
@@ -1544,9 +1729,13 @@ export function openPianoRollModal({
     const importFromSourceClip = async () => {
         if (crossClipState.busy) return;
         const includeIns = crossClipState.impIns;
+        const includeChords = crossClipState.impChords;
         const includeVocal = crossClipState.impVocal;
-        if (!includeIns && !includeVocal) {
-            updateSelStatus("Cross Clip: enable 🎸 Instrumental and/or 🎤 Vocal first");
+        const extendTarget = crossClipState.extendTarget;
+        const chordPolicy = crossClipState.chordPolicy || xclipChordPolicySel.value || "replace";
+        const startOffset = Math.max(0, Math.floor(Number(crossClipState.startBar) || 1) - 1);
+        if (!includeIns && !includeChords && !includeVocal) {
+            updateSelStatus("Cross Clip: enable 🎸 Instrumental, 🎼 Chords and/or 🎤 Vocal first");
             return;
         }
         const sourceId = impFromSel.value;
@@ -1556,33 +1745,46 @@ export function openPianoRollModal({
         }
         crossClipState.busy = true;
         updateCrossClipButtons();
-        const voiceLabel = [includeIns ? "🎸 Instrumental" : null, includeVocal ? "🎤 Vocal" : null].filter(Boolean).join(" + ");
+        const voiceLabel = [includeIns ? "🎸 Instrumental" : null, includeChords ? "🎼 Chords" : null, includeVocal ? "🎤 Vocal" : null].filter(Boolean).join(" + ");
         try {
             if (typeof fetchClipBarsById !== "function") throw new Error("Cross-clip import is unavailable.");
             const sourceInfo = crossClipState.clips.find((c) => c.id === sourceId);
             const sourceData = await fetchClipBarsById(sourceId);
             const srcBars = Array.isArray(sourceData.bars) ? sourceData.bars : [];
             if (!srcBars.length) throw new Error("Source clip has no bars.");
+            const existingLen = bars.length;
+            if (!extendTarget && startOffset >= existingLen) {
+                updateSelStatus(`Cross Clip: start Bar ${startOffset + 1} is beyond current clip (${existingLen} bar${existingLen === 1 ? "" : "s"}) — enable ⤢ Extend or lower Start bar`);
+                return;
+            }
             pushUndo();
             if (isPlaying || isPaused) stopPlayback();
-            const newLen = Math.max(bars.length, srcBars.length);
-            while (bars.length < newLen) {
-                const sb = srcBars[bars.length] || srcBars[srcBars.length - 1] || bars[bars.length - 1]
+            const srcLen = srcBars.length;
+            const finalLen = extendTarget ? Math.max(existingLen, startOffset + srcLen) : existingLen;
+            while (bars.length < finalLen) {
+                const i = bars.length;
+                const srcIdx = i - startOffset;
+                const sb = srcIdx >= 0 && srcIdx < srcLen ? srcBars[srcIdx] : null;
+                const settings = sb || bars[bars.length - 1] || srcBars[srcLen - 1]
                     || { meter_num: 4, meter_den: 4, key: activeKey || "C", bpm };
-                bars.push({
-                    meter_num: sb.meter_num || 4,
-                    meter_den: sb.meter_den || 4,
-                    key: sb.key || activeKey || "C",
-                    bpm: sb.bpm || bpm,
+                const nb = {
+                    meter_num: settings.meter_num || 4,
+                    meter_den: settings.meter_den || 4,
+                    key: settings.key || activeKey || "C",
+                    bpm: settings.bpm || bpm,
                     chords: [],
-                    vocal_notes: [],
-                    ins_notes: [],
-                });
+                    vocal_notes: includeVocal && sb ? cloneNoteList(sb.vocal_notes) : [],
+                    ins_notes: includeIns && sb ? cloneNoteList(sb.ins_notes) : [],
+                };
+                if (includeChords && sb) applyChordPolicyToTargetBar(nb, sb.chords, chordPolicy);
+                bars.push(nb);
             }
-            for (let i = 0; i < bars.length; i++) {
-                const sb = srcBars[i];
+            for (let i = startOffset; i < Math.min(existingLen, finalLen); i++) {
+                const srcIdx = i - startOffset;
+                const sb = srcIdx >= 0 && srcIdx < srcLen ? srcBars[srcIdx] : null;
                 if (includeVocal) bars[i].vocal_notes = sb ? cloneNoteList(sb.vocal_notes) : [];
                 if (includeIns) bars[i].ins_notes = sb ? cloneNoteList(sb.ins_notes) : [];
+                if (includeChords) applyChordPolicyToTargetBar(bars[i], sb ? sb.chords : [], chordPolicy);
             }
             selectedNotes.clear();
             sliceHoverX = null;
@@ -1590,7 +1792,7 @@ export function openPianoRollModal({
             resizeCanvases();
             rebuildRuler();
             updateHarmonyButtons();
-            updateSelStatus(`📥 Imported ${voiceLabel} notes from ${sourceInfo ? (sourceInfo.isBlank ? "BLANK" : `% ${sourceInfo.label}`) : "clip"} (${srcBars.length} bars)`);
+            updateSelStatus(`📥 Imported ${voiceLabel} from ${sourceInfo ? (sourceInfo.isBlank ? "BLANK" : `% ${sourceInfo.label}`) : "clip"} (${srcBars.length} bars${startOffset ? `, from Bar ${startOffset + 1}` : ""}${extendTarget ? "" : " · fit to target"})`);
             updateTransportUI();
             drawGrid();
         } catch (err) {
@@ -1603,8 +1805,10 @@ export function openPianoRollModal({
     };
 
     dupInsBtn.onclick = () => { crossClipState.dupIns = !crossClipState.dupIns; updateCrossClipButtons(); };
+    dupChordsBtn.onclick = () => { crossClipState.dupChords = !crossClipState.dupChords; updateCrossClipButtons(); };
     dupVocalBtn.onclick = () => { crossClipState.dupVocal = !crossClipState.dupVocal; updateCrossClipButtons(); };
     impInsBtn.onclick = () => { crossClipState.impIns = !crossClipState.impIns; updateCrossClipButtons(); };
+    impChordsBtn.onclick = () => { crossClipState.impChords = !crossClipState.impChords; updateCrossClipButtons(); };
     impVocalBtn.onclick = () => { crossClipState.impVocal = !crossClipState.impVocal; updateCrossClipButtons(); };
     dupToSel.onchange = updateCrossClipButtons;
     impFromSel.onchange = updateCrossClipButtons;
@@ -1750,6 +1954,20 @@ export function openPianoRollModal({
     snapNowBtn.onclick = () => callHarmonize(false, snapSel.value === "none" ? "smart" : snapSel.value);
     harmBar.appendChild(snapNowBtn);
 
+    const copyChordsBtn = document.createElement("button");
+    copyChordsBtn.type = "button";
+    copyChordsBtn.className = "ss2-pr-btn chord-clip";
+    copyChordsBtn.textContent = "📋 Copy Chords";
+    copyChordsBtn.title = "Copy this clip's chord progression (from first to last bar containing chords) to the chord clipboard";
+    harmBar.appendChild(copyChordsBtn);
+
+    const pasteChordsBtn = document.createElement("button");
+    pasteChordsBtn.type = "button";
+    pasteChordsBtn.className = "ss2-pr-btn chord-clip";
+    pasteChordsBtn.textContent = "📥 Paste Chords";
+    pasteChordsBtn.title = "Paste copied chords starting at the playhead bar, replacing destination chords; extends clip if needed (Undo available)";
+    harmBar.appendChild(pasteChordsBtn);
+
     const clearChordsBtn = document.createElement("button");
     clearChordsBtn.type = "button";
     clearChordsBtn.className = "ss2-pr-btn";
@@ -1775,10 +1993,59 @@ export function openPianoRollModal({
 
     updateHarmonyButtons = () => {
         const chordCount = getChordCount();
+        copyChordsBtn.disabled = chordCount === 0;
+        copyChordsBtn.textContent = chordCount ? `📋 Copy Chords (${chordCount})` : "📋 Copy Chords";
+        const chordClipBars = sharedClipboardChords?.barCount || 0;
+        pasteChordsBtn.disabled = chordClipBars === 0;
+        pasteChordsBtn.textContent = chordClipBars ? `📥 Paste Chords (${chordClipBars})` : "📥 Paste Chords";
         clearChordsBtn.disabled = chordCount === 0;
         clearChordsBtn.textContent = chordCount ? `🧹 Clear All Chords (${chordCount})` : "🧹 Clear All Chords";
         const last = getLastContentBarIdx();
         trimEndBtn.disabled = last < 0 || last >= bars.length - 1;
+    };
+
+    const copyChordProgression = () => {
+        const prog = extractChordProgression(bars);
+        if (!prog) {
+            updateSelStatus("No chords to copy — add chords first");
+            return;
+        }
+        sharedClipboardChords = JSON.parse(JSON.stringify(prog));
+        updateHarmonyButtons();
+        updateSelStatus(`📋 Copied ${prog.chordCount} chord${prog.chordCount === 1 ? "" : "s"} over ${prog.barCount} bar${prog.barCount === 1 ? "" : "s"} to the chord clipboard`);
+    };
+
+    const pasteChordProgression = () => {
+        if (!sharedClipboardChords?.bars?.length) {
+            updateSelStatus("Chord clipboard is empty — copy chords first");
+            return;
+        }
+        if (!bars.length) {
+            updateSelStatus("No bars to paste chords into");
+            return;
+        }
+        const startIdx = Math.max(0, Math.min(bars.length - 1, getBarNumberAtQ(playheadQ) - 1));
+        const wasPlaying = isPlaying;
+        const resumeAtQ = wasPlaying ? getCurrentPlayheadQ() : playheadQ;
+        if (wasPlaying) clearPlayNodes();
+        pushUndo();
+        let res;
+        try {
+            res = pasteChordProgressionIntoBars(bars, JSON.parse(JSON.stringify(sharedClipboardChords)), startIdx, bpm);
+        } catch (err) {
+            updateSelStatus("⚠ Paste Chords failed: " + (err?.message || err));
+            return;
+        }
+        if (res.extended) {
+            refreshTitle();
+            resizeCanvases();
+            updateTransportUI();
+        }
+        rebuildRuler();
+        updateHarmonyButtons();
+        if (wasPlaying) scheduleFrom(resumeAtQ);
+        updateSelStatus(`📥 Pasted ${res.chordCount} chord${res.chordCount === 1 ? "" : "s"} over ${res.barCount} bar${res.barCount === 1 ? "" : "s"} starting at Bar ${res.startBarIndex + 1}${res.extended ? " — clip extended" : ""}`);
+        drawGrid();
     };
 
     const clearAllChords = () => {
@@ -1852,6 +2119,8 @@ export function openPianoRollModal({
         trimClipToBar(barIdx, true);
     };
 
+    copyChordsBtn.onclick = () => copyChordProgression();
+    pasteChordsBtn.onclick = () => pasteChordProgression();
     clearChordsBtn.onclick = () => clearAllChords();
     trimEndBtn.onclick = () => trimEmptyEnd();
 
@@ -1985,28 +2254,157 @@ export function openPianoRollModal({
             }
             bEl.appendChild(bTop);
 
-            const chordSym = b.chords?.[0]?.symbol || "-";
-            const chPill = document.createElement("span");
-            chPill.className = "ss2-pr-chord-pill";
-            chPill.textContent = chordSym === "-" ? "+ Chord" : chordSym;
-            chPill.title = "Click to detect chord from bar notes or pick visually";
-            chPill.onclick = () => {
+            const chordWrap = document.createElement("div");
+            chordWrap.className = "ss2-pr-bar-chords";
+            const chordList = document.createElement("div");
+            chordList.className = "ss2-pr-chord-list";
+            const barChords = Array.isArray(b.chords)
+                ? b.chords.slice().sort((a, c) => (Number(a.offset_q) || 0) - (Number(c.offset_q) || 0))
+                : [];
+            for (const ch of barChords) {
+                const sym = String(ch.symbol || "-");
+                const beatTxt = fmtChordBeat(b, ch.offset_q);
+                const chPill = document.createElement("span");
+                chPill.className = "ss2-pr-chord-pill";
+                chPill.title = `Chord ${sym} at ${beatTxt} — click to edit, drag horizontally to move`;
+                const symSpan = document.createElement("span");
+                symSpan.textContent = sym;
+                const delBtn = document.createElement("button");
+                delBtn.type = "button";
+                delBtn.className = "ss2-pr-chord-del";
+                delBtn.textContent = "✕";
+                delBtn.title = `Remove chord ${sym} from ${beatTxt}`;
+                delBtn.onpointerdown = (e) => { e.stopPropagation(); };
+                delBtn.onclick = (e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    pushUndo();
+                    removeChordAtOffset(b, ch.offset_q);
+                    rebuildRuler();
+                    updateHarmonyButtons();
+                    drawGrid();
+                    updateSelStatus(`Removed chord ${sym} from Bar ${bIdx + 1} (${beatTxt})`);
+                };
+                chPill.append(symSpan, delBtn);
+                let suppressClick = false;
+                chPill.onpointerdown = (e) => {
+                    if (e.button !== 0 || e.target === delBtn) return;
+                    e.stopPropagation();
+                    const startX = e.clientX;
+                    let didMove = false;
+                    const onMove = (ev) => {
+                        if (Math.abs(ev.clientX - startX) > 3) didMove = true;
+                    };
+                    const onUp = (ev) => {
+                        window.removeEventListener("pointermove", onMove);
+                        window.removeEventListener("pointerup", onUp);
+                        if (!didMove) return;
+                        suppressClick = true;
+                        const rect = rulerInner.getBoundingClientRect();
+                        const freshStarts = computeBarStarts().starts;
+                        const barStart = freshStarts[bIdx] ?? starts[bIdx];
+                        const bLen = barLenQ(b);
+                        const step = gridQ > 0 ? gridQ : 0.25;
+                        let local = (ev.clientX - rect.left) / pxPerQ - barStart;
+                        local = Math.round(local / step) * step;
+                        const maxLocal = Math.max(0, Math.floor((bLen - 1e-6) / step) * step);
+                        local = Math.max(0, Math.min(maxLocal, Math.round(local * 1e6) / 1e6));
+                        if (Math.abs(local - (Number(ch.offset_q) || 0)) <= 1e-4) {
+                            setTimeout(() => { suppressClick = false; }, 0);
+                            return;
+                        }
+                        if ((b.chords || []).some((c) => c !== ch && Math.abs((Number(c.offset_q) || 0) - local) <= 1e-4)) {
+                            updateSelStatus(`⚠ Could not move chord ${sym}: another chord already exists at Bar ${bIdx + 1} ${fmtChordBeat(b, local)}`);
+                            setTimeout(() => { suppressClick = false; }, 0);
+                            return;
+                        }
+                        pushUndo();
+                        const moved = moveChordInBar(b, ch.offset_q, local);
+                        if (moved.moved) {
+                            rebuildRuler();
+                            updateHarmonyButtons();
+                            drawGrid();
+                            updateSelStatus(`Moved chord ${sym} to Bar ${bIdx + 1} ${fmtChordBeat(b, local)}`);
+                        } else {
+                            updateSelStatus(`⚠ Could not move chord ${sym}: ${moved.reason}`);
+                        }
+                        setTimeout(() => { suppressClick = false; }, 0);
+                    };
+                    window.addEventListener("pointermove", onMove);
+                    window.addEventListener("pointerup", onUp);
+                };
+                chPill.onclick = (e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    if (suppressClick) { suppressClick = false; return; }
+                    openChordPickerModal({
+                        barIndex: bIdx,
+                        barData: b,
+                        activeKey,
+                        currentChord: sym,
+                        onPlayChord: playChordPreview,
+                        onPick: (picked) => {
+                            if (!picked) return;
+                            pushUndo();
+                            addOrReplaceChordAtOffset(b, ch.offset_q, picked);
+                            rebuildRuler();
+                            updateHarmonyButtons();
+                            drawGrid();
+                            updateSelStatus(`Updated chord at Bar ${bIdx + 1} ${beatTxt} → ${picked}`);
+                        },
+                    });
+                };
+                chordList.appendChild(chPill);
+            }
+            const addChordBtn = document.createElement("button");
+            addChordBtn.type = "button";
+            addChordBtn.className = "ss2-pr-chord-add";
+            addChordBtn.textContent = barChords.length ? "＋" : "＋ Chord";
+            addChordBtn.title = "Add chord at the playhead/seek position in this bar (or the next free grid slot)";
+            addChordBtn.onclick = (e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                const freshStarts = computeBarStarts().starts;
+                const barStart = freshStarts[bIdx] ?? starts[bIdx];
+                const bLen = barLenQ(b);
+                const step = gridQ > 0 ? gridQ : 0.25;
+                const maxLocal = Math.max(0, Math.floor((bLen - 1e-6) / step) * step);
+                let local = (playheadQ >= barStart - 1e-4 && playheadQ < barStart + bLen - 1e-4)
+                    ? playheadQ - barStart
+                    : 0;
+                local = Math.round(local / step) * step;
+                local = Math.max(0, Math.min(maxLocal, Math.round(local * 1e6) / 1e6));
+                const existing = b.chords || [];
+                let tries = 0;
+                const maxTries = Math.max(1, Math.round(bLen / step));
+                while (existing.some((c) => Math.abs((Number(c.offset_q) || 0) - local) <= 1e-4) && tries++ < maxTries) {
+                    local += step;
+                    if (local > maxLocal + 1e-6) local = 0;
+                    local = Math.round(local * 1e6) / 1e6;
+                }
+                if (existing.some((c) => Math.abs((Number(c.offset_q) || 0) - local) <= 1e-4)) {
+                    updateSelStatus(`All grid slots in Bar ${bIdx + 1} already contain chords — click a chord to edit it`);
+                    return;
+                }
                 openChordPickerModal({
                     barIndex: bIdx,
                     barData: b,
                     activeKey,
-                    currentChord: chordSym,
+                    currentChord: "-",
                     onPlayChord: playChordPreview,
                     onPick: (picked) => {
+                        if (!picked) return;
                         pushUndo();
-                        b.chords = picked ? [{ offset_q: 0, symbol: picked }] : [];
+                        addOrReplaceChordAtOffset(b, local, picked);
                         rebuildRuler();
                         updateHarmonyButtons();
                         drawGrid();
+                        updateSelStatus(`Added chord ${picked} at Bar ${bIdx + 1} ${fmtChordBeat(b, local)}`);
                     },
                 });
             };
-            bEl.appendChild(chPill);
+            chordWrap.append(chordList, addChordBtn);
+            bEl.appendChild(chordWrap);
             rulerInner.appendChild(bEl);
         });
     };
@@ -2020,7 +2418,21 @@ export function openPianoRollModal({
         ctx.clearRect(0, 0, w, h);
 
         const scaleSet = getKeyScaleSet(activeKey);
-        const hoveredChordSym = bars[hoveredBarIdx]?.chords?.[0]?.symbol;
+        const hoverBar = bars[hoveredBarIdx];
+        let hoveredChordSym = hoverBar?.chords?.[0]?.symbol;
+        if (hoverBar?.chords?.length) {
+            const barStart = computeBarStarts().starts[hoveredBarIdx] || 0;
+            const localQ = playheadQ - barStart;
+            if (localQ >= 0 && localQ <= barLenQ(hoverBar)) {
+                const sortedChords = hoverBar.chords.slice().sort((a, b) => (Number(a.offset_q) || 0) - (Number(b.offset_q) || 0));
+                let activeChord = sortedChords[0];
+                for (const ch of sortedChords) {
+                    if ((Number(ch.offset_q) || 0) <= localQ + 1e-6) activeChord = ch;
+                    else break;
+                }
+                hoveredChordSym = activeChord?.symbol;
+            }
+        }
         const chordInfo = parseChordPcs(hoveredChordSym);
 
         for (let m = MAX_MIDI; m >= MIN_MIDI; m--) {

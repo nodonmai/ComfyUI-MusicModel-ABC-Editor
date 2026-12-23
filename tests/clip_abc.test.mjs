@@ -1,10 +1,18 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
+    LLM_PROMPT_PRESETS,
+    addOrReplaceChordAtOffset,
+    applyChordPolicyToTargetBar,
     applyClipAbcImport,
     barsToAbc,
     buildLlmPrompt,
+    extractChordProgression,
+    listWholeAbcSources,
+    moveChordInBar,
     normalizeKeyName,
+    pasteChordProgressionIntoBars,
+    removeChordAtOffset,
     semitoneDeltaBetweenKeys,
     summarizeClipBars,
     transposeChordSymbol,
@@ -148,6 +156,29 @@ test("buildLlmPrompt includes clip metadata, writing rules, direction and ABC", 
 
     const noDir = buildLlmPrompt({ bars: BASE_BARS, clipLabel: "verse", bpm: 120, key: "C" });
     assert.ok(noDir.includes("(none — preserve"));
+
+    assert.equal(LLM_PROMPT_PRESETS.length, 4);
+    for (const preset of LLM_PROMPT_PRESETS) {
+        assert.ok(preset.label && preset.text);
+    }
+    const withContext = buildLlmPrompt({
+        bars: BASE_BARS,
+        clipLabel: "verse",
+        bpm: 120,
+        key: "C",
+        includeContext: true,
+        currentClipId: "clip2",
+        arrangementClips: [
+            { id: "clip1", label: "intro", barCount: 4, isBlank: false },
+            { id: "clip2", label: "verse", barCount: 2, isBlank: false },
+            { id: "clip3", label: "chorus", barCount: 8, isBlank: false },
+        ],
+    });
+    assert.ok(withContext.includes("Arrangement context:"));
+    assert.ok(withContext.includes("intro [4 bars]"));
+    assert.ok(withContext.includes("verse [2 bars · this clip]"));
+    assert.ok(withContext.includes("intro [4 bars] → verse [2 bars · this clip] → chorus [8 bars]"));
+    assert.ok(withContext.includes("Current clip position: 2 / 3 · previous: intro · next: chorus"));
 });
 
 test("key and chord helpers transpose between clip keys", () => {
@@ -407,6 +438,110 @@ test("create new clip uses filtered incoming bars and summarizeClipBars counts e
     }), /Select at least one track/);
 });
 
+test("Cross Clip chord policy supports replace, fill-empty and merge-by-offset", () => {
+    const source = [chord(0, "Am"), chord(2, "Dm")];
+    const replaceTarget = bar({ chords: [chord(0, "C"), chord(1, "G")] });
+    applyChordPolicyToTargetBar(replaceTarget, source, "replace");
+    assert.deepEqual(replaceTarget.chords, source);
+    const cleared = bar({ chords: [chord(0, "C")] });
+    applyChordPolicyToTargetBar(cleared, [], "replace");
+    assert.deepEqual(cleared.chords, []);
+
+    const fillExisting = bar({ chords: [chord(0, "C")] });
+    applyChordPolicyToTargetBar(fillExisting, source, "fill");
+    assert.deepEqual(fillExisting.chords, [chord(0, "C")]);
+    const fillEmpty = bar({ chords: [] });
+    applyChordPolicyToTargetBar(fillEmpty, source, "fill");
+    assert.deepEqual(fillEmpty.chords, source);
+
+    const mergeTarget = bar({ chords: [chord(0, "C"), chord(1, "G")] });
+    applyChordPolicyToTargetBar(mergeTarget, source, "merge");
+    assert.deepEqual(mergeTarget.chords, [
+        chord(0, "C"), chord(1, "G"), chord(2, "Dm"),
+    ]);
+});
+
+test("multi-chord bar helpers add, replace, move, prevent collisions and remove events", () => {
+    const b = bar({ chords: [] });
+    addOrReplaceChordAtOffset(b, 1.5, "Dm7");
+    addOrReplaceChordAtOffset(b, 0, "Am7");
+    assert.deepEqual(b.chords, [chord(0, "Am7"), chord(1.5, "Dm7")]);
+    addOrReplaceChordAtOffset(b, 0, "C");
+    assert.deepEqual(b.chords, [chord(0, "C"), chord(1.5, "Dm7")]);
+
+    const conflict = moveChordInBar(b, 1.5, 0);
+    assert.equal(conflict.moved, false);
+    assert.match(conflict.reason, /already exists/);
+    assert.deepEqual(b.chords, [chord(0, "C"), chord(1.5, "Dm7")]);
+
+    const moved = moveChordInBar(b, 1.5, 2);
+    assert.equal(moved.moved, true);
+    assert.deepEqual(b.chords, [chord(0, "C"), chord(2, "Dm7")]);
+
+    removeChordAtOffset(b, 0);
+    assert.deepEqual(b.chords, [chord(2, "Dm7")]);
+});
+
+test("chord progression copy/paste preserves internal gaps, replaces target chords and extends bars", () => {
+    const sourceBars = [
+        bar({ chords: [] }),
+        bar({ chords: [chord(0, "Am"), chord(1.5, "F")] }),
+        bar({ chords: [] }),
+        bar({ chords: [chord(0, "C")] }),
+        bar({ chords: [] }),
+    ];
+    const progression = extractChordProgression(sourceBars);
+    assert.equal(progression.barCount, 3);
+    assert.equal(progression.chordCount, 3);
+    assert.deepEqual(progression.bars, [
+        [chord(0, "Am"), chord(1.5, "F")],
+        [],
+        [chord(0, "C")],
+    ]);
+    assert.equal(extractChordProgression([bar({}), bar({})]), null);
+
+    const target = [
+        bar({ chords: [chord(0, "G")], vocal_notes: [note(0, 1, 60)], ins_notes: [] }),
+        bar({ chords: [chord(0, "D")], vocal_notes: [], ins_notes: [note(0, 1, 48)] }),
+    ];
+    const res = pasteChordProgressionIntoBars(target, progression, 1, 110);
+    assert.equal(res.startBarIndex, 1);
+    assert.equal(res.barCount, 3);
+    assert.equal(res.chordCount, 3);
+    assert.equal(res.extended, true);
+    assert.equal(res.bars.length, 4);
+    assert.deepEqual(res.bars[0].chords, [chord(0, "G")]);
+    assert.deepEqual(res.bars[0].vocal_notes, [note(0, 1, 60)]);
+    assert.deepEqual(res.bars[1].chords, [chord(0, "Am"), chord(1.5, "F")]);
+    assert.deepEqual(res.bars[1].ins_notes, [note(0, 1, 48)]);
+    assert.deepEqual(res.bars[2].chords, []);
+    assert.deepEqual(res.bars[3].chords, [chord(0, "C")]);
+    assert.equal(res.bars[3].bpm, 110);
+});
+
+test("whole-song ABC source list exposes output, stems and loaded Main source with suffixes", () => {
+    const sources = listWholeAbcSources({
+        payload: {
+            output_abc: "X:1\nT:Out\n",
+            instrumental_abc: " X:1\nT:Inst\n ",
+            chords_abc: "",
+            vocal_abc: null,
+        },
+        mainSourceAbc: "X:1\nT:Source\n",
+    });
+    assert.deepEqual(sources.map((s) => s.key), ["output", "instrumental", "chords", "vocal", "source_main"]);
+    assert.equal(sources[0].label, "Main DAW output ABC");
+    assert.equal(sources[0].suffix, "");
+    assert.equal(sources[1].text, "X:1\nT:Inst");
+    assert.equal(sources[1].suffix, "_instrumental");
+    assert.equal(sources[2].text, "");
+    assert.equal(sources[2].suffix, "_chords");
+    assert.equal(sources[3].text, "");
+    assert.equal(sources[3].suffix, "_vocal");
+    assert.equal(sources[4].text, "X:1\nT:Source");
+    assert.equal(sources[4].suffix, "_source_main");
+});
+
 const COMFY_URL = process.env.COMFY_URL || "";
 test("live parser: exported clip ABC is strict-compatible and unlabeled melody routes to Instrumental", { skip: !COMFY_URL }, async () => {
     const exported = barsToAbc({ bars: BASE_BARS, clipLabel: "verse", bpm: 120, key: "C" });
@@ -450,4 +585,21 @@ test("live parser: exported clip ABC is strict-compatible and unlabeled melody r
     assert.ok(codes.has("multiple_sections"));
     assert.ok(codes.has("unsupported_voice"));
     assert.ok(codes.has("tuplet"));
+
+    const normResp = await fetch(`${COMFY_URL.replace(/\/$/, "")}/sheetsage2_abc_editor/normalize_abc_import`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+            abc_text: "X:1\nM:4/4\nL:1/8\nQ:1/4=120\nK:C\n%%MIDI program 1\nV:Ins\n!trill!C2 D E F |\nw: la\n",
+            clip_mode: true,
+        }),
+    });
+    assert.equal(normResp.ok, true);
+    const normData = await normResp.json();
+    assert.equal(normData.valid, true);
+    assert.equal(normData.strict_ok, true, JSON.stringify(normData.remaining_mismatches));
+    assert.ok(normData.changes.length >= 3);
+    assert.ok(!normData.abc_text.includes("%%MIDI"));
+    assert.ok(!normData.abc_text.includes("!trill!"));
+    assert.ok(!normData.abc_text.includes("w:"));
 });

@@ -537,6 +537,29 @@ export function barsToAbc({
     return `${lines.join("\n")}\n`;
 }
 
+export const LLM_PROMPT_PRESETS = [
+    {
+        key: "gap_answer",
+        label: "💬 Answer in gaps",
+        text: "Keep the chords. Write a short answer in the gaps between vocal phrases. Return only V: Ins.",
+    },
+    {
+        key: "reharmonize",
+        label: "🎼 Reharmonize",
+        text: "Reharmonize the chords while keeping the rhythms and existing melodies intact. Return only the full clip ABC.",
+    },
+    {
+        key: "vary_vocal",
+        label: "🎤 Vary vocal",
+        text: "Vary the vocal melody while keeping the chords and instrumental line intact. Return only the full clip ABC.",
+    },
+    {
+        key: "double_inst",
+        label: "🎸 Double inst.",
+        text: "Double the instrumental line with a complementary harmony while keeping the chords and vocal melody intact. Return only the full clip ABC.",
+    },
+];
+
 export function buildLlmPrompt({
     bars,
     clipLabel = "clip",
@@ -545,6 +568,9 @@ export function buildLlmPrompt({
     direction = "",
     selectedOnly = false,
     selectedNotes = null,
+    includeContext = false,
+    arrangementClips = null,
+    currentClipId = null,
 }) {
     const abc = barsToAbc({ bars, clipLabel, bpm, key, selectedOnly, selectedNotes });
     const firstBar = Array.isArray(bars) && bars.length ? bars[0] : null;
@@ -553,7 +579,8 @@ export function buildLlmPrompt({
     const keyNorm = normalizeKeyName(firstBar?.key || key || "C");
     const tempo = Math.max(20, Math.min(360, Math.round(Number(bpm) || Number(firstBar?.bpm) || 120)));
     const dir = String(direction ?? "").trim();
-    return [
+
+    const lines = [
         "You are editing one Piano Roll clip in a SheetSage2-compatible ABC music editor.",
         "",
         "Clip metadata:",
@@ -563,6 +590,25 @@ export function buildLlmPrompt({
         `- Key: ${keyNorm}`,
         `- Tempo: ${tempo} BPM`,
         "- Voices: V: Ins = Instrumental notes (cyan), V: Vocal = Vocal notes (pink)",
+    ];
+
+    const clips = Array.isArray(arrangementClips) ? arrangementClips.filter((c) => c && typeof c === "object") : [];
+    if (includeContext && clips.length) {
+        const clipLabelText = (c) => `${c.isBlank ? "BLANK" : (String(c.label || "section").trim() || "section")} [${Math.max(0, Math.round(Number(c.barCount) || 0))} bars${c.id && currentClipId && c.id === currentClipId ? " · this clip" : ""}]`;
+        const currentIdx = currentClipId ? clips.findIndex((c) => c.id === currentClipId) : -1;
+        lines.push("");
+        lines.push("Arrangement context:");
+        lines.push(`- Section map (timeline order): ${clips.map(clipLabelText).join(" → ")}`);
+        if (currentIdx >= 0) {
+            const prev = clips[currentIdx - 1];
+            const next = clips[currentIdx + 1];
+            const prevTxt = prev ? (prev.isBlank ? "BLANK" : String(prev.label || "section")) : "(start)";
+            const nextTxt = next ? (next.isBlank ? "BLANK" : String(next.label || "section")) : "(end)";
+            lines.push(`- Current clip position: ${currentIdx + 1} / ${clips.length} · previous: ${prevTxt} · next: ${nextTxt}`);
+        }
+    }
+
+    lines.push(
         "",
         "Writing rules:",
         "- Return only valid ABC notation for one tune and one section (no markdown fences or explanation).",
@@ -577,7 +623,8 @@ export function buildLlmPrompt({
         "ABC:",
         abc.trimEnd(),
         "",
-    ].join("\n");
+    );
+    return lines.join("\n");
 }
 
 // ---------- ABC import modes (clip bars + parsed incoming bars -> new bars) ----------
@@ -1022,4 +1069,166 @@ export function applyClipAbcImport({
         status: `Replaced selected tracks from Bar ${startIdx + 1} through Bar ${Math.max(startIdx + incoming.length, startIdx + 1)}. Now ${out.length} bars (${counts.ins} instrumental, ${counts.chords} chords, ${counts.vocal} vocal).`,
         stats: { mode: "replace", startBar: startIdx + 1, regionStartQ: regionStart, regionEndQ: regionEnd, bars: out.length, ...counts },
     };
+}
+
+// ---------- Chord editing / Cross Clip chord policies / chord progression clipboard ----------
+
+export function normalizeChordEvents(chords) {
+    return (Array.isArray(chords) ? chords : [])
+        .map((c) => ({
+            offset_q: round6(Math.max(0, Number(c?.offset_q) || 0)),
+            symbol: String(c?.symbol ?? "").trim(),
+        }))
+        .filter((c) => c.symbol)
+        .sort((a, b) => a.offset_q - b.offset_q);
+}
+
+/** Apply source chords to a target bar. policy: replace | fill | merge */
+export function applyChordPolicyToTargetBar(targetBar, sourceChords, policy = "replace") {
+    if (!targetBar) return targetBar;
+    const src = normalizeChordEvents(sourceChords);
+    const existing = normalizeChordEvents(targetBar.chords);
+    const p = String(policy || "replace").trim().toLowerCase();
+    if (p === "fill") {
+        targetBar.chords = existing.length ? existing : src;
+        return targetBar;
+    }
+    if (p === "merge") {
+        for (const ch of src) {
+            if (!existing.some((ex) => Math.abs(ex.offset_q - ch.offset_q) <= EPS)) {
+                existing.push({ ...ch });
+            }
+        }
+        existing.sort((a, b) => a.offset_q - b.offset_q);
+        targetBar.chords = existing;
+        return targetBar;
+    }
+    targetBar.chords = src;
+    return targetBar;
+}
+
+export function addOrReplaceChordAtOffset(bar, offsetQ, symbol) {
+    if (!bar) return [];
+    const sym = String(symbol ?? "").trim();
+    const off = round6(Math.max(0, Number(offsetQ) || 0));
+    const chords = normalizeChordEvents(bar.chords);
+    if (!sym) return chords;
+    const idx = chords.findIndex((c) => Math.abs(c.offset_q - off) <= EPS);
+    if (idx >= 0) chords[idx] = { offset_q: off, symbol: sym };
+    else chords.push({ offset_q: off, symbol: sym });
+    chords.sort((a, b) => a.offset_q - b.offset_q);
+    bar.chords = chords;
+    return chords;
+}
+
+export function removeChordAtOffset(bar, offsetQ) {
+    if (!bar) return [];
+    const off = round6(Math.max(0, Number(offsetQ) || 0));
+    const chords = normalizeChordEvents(bar.chords);
+    const next = chords.filter((c) => Math.abs(c.offset_q - off) > EPS);
+    bar.chords = next;
+    return next;
+}
+
+export function moveChordInBar(bar, fromOffsetQ, toOffsetQ) {
+    if (!bar) return { moved: false, reason: "Bar missing." };
+    const chords = normalizeChordEvents(bar.chords);
+    const from = round6(Math.max(0, Number(fromOffsetQ) || 0));
+    const to = round6(Math.max(0, Number(toOffsetQ) || 0));
+    const idx = chords.findIndex((c) => Math.abs(c.offset_q - from) <= EPS);
+    if (idx < 0) return { moved: false, reason: "Chord not found." };
+    if (Math.abs(from - to) <= EPS) return { moved: false, reason: "Unchanged." };
+    if (chords.some((c, i) => i !== idx && Math.abs(c.offset_q - to) <= EPS)) {
+        return { moved: false, reason: "Another chord already exists at that beat." };
+    }
+    const moved = { ...chords[idx], offset_q: to };
+    chords[idx] = moved;
+    chords.sort((a, b) => a.offset_q - b.offset_q);
+    bar.chords = chords;
+    return { moved: true, chord: moved };
+}
+
+export function extractChordProgression(bars) {
+    const src = Array.isArray(bars) ? bars : [];
+    let first = -1;
+    let last = -1;
+    src.forEach((b, idx) => {
+        if (Array.isArray(b?.chords) && b.chords.length) {
+            if (first < 0) first = idx;
+            last = idx;
+        }
+    });
+    if (first < 0) return null;
+    const slice = src.slice(first, last + 1).map((b) => normalizeChordEvents(b.chords));
+    return {
+        barCount: slice.length,
+        chordCount: slice.reduce((n, list) => n + list.length, 0),
+        bars: slice,
+    };
+}
+
+/** Replaces destination chord bars starting at startBarIndex (0-based), extending bars when needed. */
+export function pasteChordProgressionIntoBars(bars, progression, startBarIndex, bpmFallback = 120) {
+    const targetBars = Array.isArray(bars) ? bars : [];
+    const progBars = Array.isArray(progression?.bars) ? progression.bars : [];
+    if (!progBars.length) throw new Error("Chord progression is empty.");
+    if (!targetBars.length) throw new Error("No bars to paste chords into.");
+    const startIdx = Math.max(0, Math.min(targetBars.length - 1, Math.floor(Number(startBarIndex) || 0)));
+    let extended = false;
+    let chordCount = 0;
+    for (let i = 0; i < progBars.length; i++) {
+        const idx = startIdx + i;
+        while (targetBars.length <= idx) {
+            const tpl = targetBars[targetBars.length - 1] || { meter_num: 4, meter_den: 4, key: "C", bpm: bpmFallback || 120 };
+            targetBars.push({
+                meter_num: Number(tpl.meter_num) > 0 ? Number(tpl.meter_num) : 4,
+                meter_den: Number(tpl.meter_den) > 0 ? Number(tpl.meter_den) : 4,
+                key: normalizeKeyName(tpl.key || "C"),
+                bpm: Number(bpmFallback) || Number(tpl.bpm) || 120,
+                chords: [],
+                vocal_notes: [],
+                ins_notes: [],
+            });
+            extended = true;
+        }
+        const chords = normalizeChordEvents(progBars[i]);
+        targetBars[idx].chords = chords;
+        chordCount += chords.length;
+    }
+    return { bars: targetBars, startBarIndex: startIdx, barCount: progBars.length, chordCount, extended };
+}
+
+export function listWholeAbcSources({ payload = {}, mainSourceAbc = "" } = {}) {
+    return [
+        {
+            key: "output",
+            label: "Main DAW output ABC",
+            text: String(payload?.output_abc || "").trim(),
+            suffix: "",
+        },
+        {
+            key: "instrumental",
+            label: "Instrumental Only ABC (stem)",
+            text: String(payload?.instrumental_abc || "").trim(),
+            suffix: "_instrumental",
+        },
+        {
+            key: "chords",
+            label: "Chords Only ABC (stem)",
+            text: String(payload?.chords_abc || "").trim(),
+            suffix: "_chords",
+        },
+        {
+            key: "vocal",
+            label: "Vocal Only ABC (stem)",
+            text: String(payload?.vocal_abc || "").trim(),
+            suffix: "_vocal",
+        },
+        {
+            key: "source_main",
+            label: "Loaded Main source ABC (input/manual)",
+            text: String(mainSourceAbc || "").trim(),
+            suffix: "_source_main",
+        },
+    ];
 }
