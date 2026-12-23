@@ -1,6 +1,7 @@
 import { api } from "../../../scripts/api.js";
 import { openChordPickerModal, openUserPresetsModal } from "./chord_picker.js";
 import { buildPresetOptions } from "./synth.js";
+import { copyClipLlmPrompt, openClipAbcExportDialog, openClipAbcImportDialog } from "./clip_abc_dialog.js";
 
 const NOTE_NAMES = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"];
 const BLACK_PCS = new Set([1, 3, 6, 8, 10]);
@@ -213,6 +214,7 @@ function injectPianoRollStyles() {
         .ss2-pr-group-ops { --grp-color: #f59e0b; }
         .ss2-pr-group-sel { --grp-color: #a78bfa; }
         .ss2-pr-group-xclip { --grp-color: #34d399; }
+        .ss2-pr-group-abc { --grp-color: #60a5fa; }
         .ss2-pr-group-view { --grp-color: #2dd4bf; }
         .ss2-pr-xclip-lbl {
             font-size: 11px;
@@ -942,6 +944,17 @@ export function openPianoRollModal({
     impFromSel.title = "Source DAW clip to import notes from";
     xclipGroup.appendChild(impFromSel);
 
+    const abcGroup = mkGroup("ABC:", "ss2-pr-group-abc", row2);
+    const impAbcBtn = mkBtn("📂 Import ABC", abcGroup);
+    impAbcBtn.title = "Import ABC notation into this Piano Roll clip with Check ABC, preview, track protection and import modes";
+    impAbcBtn.onclick = () => openPrAbcImport();
+    const expAbcBtn = mkBtn("💾 Export ABC", abcGroup);
+    expAbcBtn.title = "Export the open roll including unsaved edits as ABC, copy notation, or save a file";
+    expAbcBtn.onclick = () => openPrAbcExport();
+    const copyPromptBtn = mkBtn("📋 Copy LLM Prompt", abcGroup);
+    copyPromptBtn.title = "Copy this clip's ABC notation with key, tempo, meter, bar count and writing rules for an LLM";
+    copyPromptBtn.onclick = () => copyPrLlmPrompt();
+
     modal.appendChild(controlsEl);
 
     const crossClipState = {
@@ -951,6 +964,65 @@ export function openPianoRollModal({
         impVocal: true,
         clips: [],
         busy: false,
+    };
+
+    const applyImportedClipBars = ({ bars: newBars, isDraft: asDraft, statusText }) => {
+        pushUndo();
+        if (isPlaying || isPaused) stopPlayback();
+        selectedNotes.clear();
+        sliceHoverX = null;
+        bars = JSON.parse(JSON.stringify(Array.isArray(newBars) ? newBars : []));
+        if (asDraft) {
+            isDraft = true;
+            baselineBarsJson = JSON.stringify(bars);
+        }
+        refreshTitle();
+        resizeCanvases();
+        rebuildRuler();
+        updateTransportUI();
+        updateHarmonyButtons();
+        updateDraftUI();
+        drawGrid();
+        updateSelStatus(statusText || (asDraft
+            ? "📄 Imported draft ready — click ＋ Create Clip to place it after the source clip"
+            : "✓ Imported ABC into Piano Roll."));
+    };
+
+    const openPrAbcImport = () => {
+        if (isPlaying) pausePlayback();
+        openClipAbcImportDialog({
+            clipLabel,
+            bars,
+            bpm,
+            key: activeKey,
+            playheadQ: getCurrentPlayheadQ(),
+            hasUnsavedChanges: () => JSON.stringify(bars) !== baselineBarsJson,
+            onApply: applyImportedClipBars,
+            onStatus: (kind, msg) => { if (msg) updateSelStatus(msg); },
+        });
+    };
+
+    const openPrAbcExport = () => {
+        if (isPlaying) pausePlayback();
+        openClipAbcExportDialog({
+            clipLabel,
+            bars,
+            bpm,
+            key: activeKey,
+            selectedNotes: new Set(selectedNotes),
+            onStatus: (kind, msg) => { if (msg) updateSelStatus(msg); },
+        });
+    };
+
+    const copyPrLlmPrompt = async () => {
+        if (isPlaying) pausePlayback();
+        await copyClipLlmPrompt({
+            bars,
+            clipLabel,
+            bpm,
+            key: activeKey,
+            onStatus: (kind, msg) => { if (msg) updateSelStatus(msg); },
+        });
     };
 
     const setTool = (mode) => {
@@ -2635,7 +2707,7 @@ export function openPianoRollModal({
         }
         // Text fields / selects / range inputs keep their normal editing shortcuts.
         if (isEditable) return;
-        if (document.querySelector(".ss2-cp-overlay")) return;
+        if (document.querySelector(".ss2-cp-overlay") || document.querySelector(".cabc-overlay")) return;
 
         // Modal isolation: while this dialog is open its handled shortcuts must not also reach the ComfyUI graph.
         e.stopPropagation();

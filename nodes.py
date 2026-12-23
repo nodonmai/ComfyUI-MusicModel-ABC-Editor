@@ -17,6 +17,7 @@ from .abc_theory import (
     _merge_fill_rests,
     ParsedScore,
     Section,
+    analyze_abc_import,
     apply_ending_style,
     apply_voice_mode,
     build_clip_pianoroll_preview,
@@ -1759,6 +1760,22 @@ if HAS_COMFY_SERVER:
             })
         except Exception as exc:
             return web.json_response({"valid": False, "error": f"Invalid ABC: {exc}"}, status=400)
+
+    @PromptServer.instance.routes.post("/sheetsage2_abc_editor/parse_clip_abc")
+    async def parse_clip_abc_route(request: web.Request) -> web.Response:
+        try:
+            body = await request.json()
+        except Exception as exc:
+            return web.json_response({"error": f"Invalid JSON: {exc}"}, status=400)
+        try:
+            abc_text = str(body.get("abc_text") or "")
+            clip_mode = bool(body.get("clip_mode", True))
+            result = analyze_abc_import(abc_text, clip_mode=clip_mode)
+            if not result.get("valid", True):
+                return web.json_response(result, status=400)
+            return web.json_response(result)
+        except Exception as exc:
+            return web.json_response({"error": f"Could not analyze ABC: {exc}"}, status=400)
 
     @PromptServer.instance.routes.post("/sheetsage2_abc_editor/split_abc_sections")
     async def split_abc_sections_route(request: web.Request) -> web.Response:

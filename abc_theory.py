@@ -521,7 +521,7 @@ def parse_abc(abc_text: str) -> ParsedScore:
 
         if line.startswith("V:"):
             v_name = line[2:].strip().split()[0]
-            cur_voice = "Ins" if v_name.lower().startswith("ins") else "Vocal"
+            cur_voice = "Ins" if v_name.lower().startswith(("ins", "inst")) else "Vocal"
             if cur_sec_dict is None:
                 cur_sec_dict = ensure_section("section_1" if not has_explicit_section else cur_sec_label)
             if cur_voice not in voice_state:
@@ -2309,6 +2309,262 @@ def validate_abc_dialect(abc_text: str) -> Tuple[bool, List[str]]:
         warnings.append("Trailing unresolved tie at end of song.")
 
     return len(warnings) == 0, warnings[:10]
+
+
+def analyze_abc_import(abc_text: str, clip_mode: bool = True) -> Dict[str, Any]:
+    """Parse ABC and report SheetSage2/Yue2/ACE-safe strict mismatches.
+
+    The parser stays permissive; this analyzer is used at import boundaries so
+    users can review non-conforming notation before a best-effort import.
+    """
+    text = str(abc_text or "").replace("\r\n", "\n").replace("\r", "\n")
+    mismatches: List[Dict[str, str]] = []
+
+    def add_mismatch(code: str, message: str) -> None:
+        for item in mismatches:
+            if item.get("code") == code and item.get("message") == message:
+                return
+        mismatches.append({"code": code, "message": message})
+
+    if not text.strip():
+        return {"valid": False, "error": "ABC text is empty.", "strict_ok": False, "mismatches": []}
+
+    header_fields = set()
+    seen_k = False
+    body_started = False
+    section_markers: List[str] = []
+    active_voice_names: List[str] = []
+    cur_voice = "Vocal"
+    cur_meter = (4, 4)
+    cur_unit = 32
+    section_idx = 0
+    voice_bar_counts = {"Vocal": 0, "Ins": 0}
+    chord_bars = {"Vocal": set(), "Ins": set()}
+
+    for raw_line in text.split("\n"):
+        line = raw_line.strip()
+        if not line:
+            continue
+        if line.startswith("%%"):
+            add_mismatch("directive", f"ABC directive lines are not supported: {line[:48]}")
+            continue
+        if line.startswith("%"):
+            cb = line[1:].strip()
+            if cb:
+                section_idx += 1
+                if seen_k or body_started:
+                    section_markers.append(cb.lower())
+                    voice_bar_counts = {"Vocal": 0, "Ins": 0}
+                    chord_bars = {"Vocal": set(), "Ins": set()}
+            continue
+
+        fm = re.match(r"^([A-Za-z]):(.*)$", line)
+        if fm:
+            up = fm.group(1).upper()
+            rest = fm.group(2)
+            if up in ("X", "T", "M", "L", "Q", "R", "C", "N", "O", "S", "H", "B", "D", "F", "G", "I", "U", "P", "V", "W", "K"):
+                if up == "X":
+                    if "X" in header_fields or seen_k or body_started:
+                        add_mismatch("multiple_tunes", "Multiple tunes in one ABC file are not supported (expected one X: tune).")
+                    header_fields.add("X")
+                elif up == "T":
+                    if seen_k or body_started:
+                        add_mismatch("unsupported_field", "Header fields inside the music body are not supported.")
+                elif up == "M":
+                    header_fields.add("M")
+                    cur_meter = _parse_meter(rest)
+                elif up == "L":
+                    header_fields.add("L")
+                    cur_unit = _parse_unit_len(rest)
+                elif up == "Q":
+                    header_fields.add("Q")
+                elif up == "K":
+                    header_fields.add("K")
+                    seen_k = True
+                    body_started = True
+                elif up == "V":
+                    vraw = rest.strip().split()[0] if rest.strip() else ""
+                    vlow = vraw.lower()
+                    has_attrs = ("clef=" in rest.lower()) or ("name=" in rest.lower()) or ("snm=" in rest.lower())
+                    if vlow and not (vlow.startswith(("ins", "inst")) or vlow in ("vocal", "voice", "vox")):
+                        add_mismatch(
+                            "unsupported_voice",
+                            f"Unsupported voice '{vraw}' — only Vocal and Ins are supported (extra voices are not preserved).",
+                        )
+                    if has_attrs:
+                        continue
+                    active_voice_names.append(vraw)
+                    cur_voice = "Ins" if vlow.startswith(("ins", "inst")) else "Vocal"
+                    body_started = True
+                elif up in ("W",):
+                    add_mismatch("lyrics_line", f"Lyrics line {up}: is not supported (use separate lyrics input instead).")
+                elif up in ("I", "U", "P"):
+                    add_mismatch("unsupported_field", f"ABC {up}: field is not supported in the SheetSage2-compatible subset.")
+                else:
+                    if seen_k or body_started:
+                        add_mismatch("unsupported_field", f"Header field {up}: inside the music body is not supported.")
+                continue
+
+        music_line = line.split("%", 1)[0].strip()
+        if not music_line:
+            continue
+        body_started = True
+        clean = re.sub(r'"[^"]*"', '""', music_line)
+        if re.search(r"\|:|:\||::", clean):
+            add_mismatch("repeat", "Repeat signs (|: :| ::) are not supported — write the bars out linearly.")
+        if re.search(r"\[\d", clean):
+            add_mismatch("volta", "Volta/ending brackets ([1, [2 ...) are not supported.")
+        if re.search(r"\(\d", clean):
+            add_mismatch("tuplet", "Tuplets like (3... are not supported.")
+        if re.search(r"\{[^}]*\}", clean):
+            add_mismatch("grace", "Grace notes { ... } are not supported.")
+        if re.search(r"![^!]*!", clean) or re.search(r"\+[^+\s][^+]*\+", clean):
+            add_mismatch("decoration", "Decorations (!...!, +...+) are not supported.")
+        for im in re.finditer(r"\[([A-Za-z]):", clean):
+            if im.group(1).upper() not in ("K", "M"):
+                add_mismatch("inline_field", f"Inline field [{im.group(1)}:...] is not supported (only [K:]/[M:] are handled).")
+        if re.search(r"\[[A-Ga-g]", clean):
+            add_mismatch("bracket_chord", "Bracketed simultaneous note chords like [CEG] are not supported — use quoted chord symbols.")
+        if re.search(r"(^|[\s|])x(?=\d|[\s|/])", clean):
+            add_mismatch("invisible_rest", "Invisible rests 'x' are not supported — use z rests.")
+        if re.search(r"[<>]", clean):
+            add_mismatch("broken_rhythm", "Broken-rhythm symbols '>' / '<' are not supported.")
+
+        for tok_raw in music_line.split("|"):
+            tok = tok_raw.strip()
+            if not tok:
+                continue
+            z_full = re.fullmatch(r"Z(\d+)?", tok)
+            if z_full:
+                cnt = int(z_full.group(1) or "1")
+                voice_bar_counts[cur_voice] += cnt
+                continue
+            total_units = Fraction(0, 1)
+            has_chord = False
+            pos = 0
+            for m in _NOTE_OR_REST_RE.finditer(tok):
+                if m.start() > pos:
+                    gap = tok[pos:m.start()].strip()
+                    if gap:
+                        add_mismatch("unsupported_syntax", f"Unsupported ABC characters in music: {gap[:24]!r}")
+                pos = m.end()
+                if m.group("chord") is not None:
+                    has_chord = True
+                    continue
+                if m.group("inline") is not None:
+                    inl = m.group("inline").strip()
+                    if inl.startswith("M:"):
+                        cur_meter = _parse_meter(inl[2:])
+                    continue
+                if m.group("fullrest") is not None:
+                    total_units = Fraction(cur_meter[0] * cur_unit, cur_meter[1])
+                    continue
+                if m.group("rest") is not None:
+                    mult = Fraction(int(m.group("restdur") or "1"), 1)
+                    if m.group("restfrac"):
+                        mult /= int(m.group("restfrac")[1:])
+                    total_units += mult
+                    continue
+                if m.group("pitch") is not None:
+                    mult = Fraction(int(m.group("dur") or "1"), 1)
+                    if m.group("frac"):
+                        mult /= int(m.group("frac")[1:])
+                    total_units += mult
+            if pos < len(tok):
+                gap = tok[pos:].strip()
+                if gap:
+                    add_mismatch("unsupported_syntax", f"Unsupported ABC characters in music: {gap[:24]!r}")
+            expected = Fraction(cur_meter[0] * cur_unit, cur_meter[1])
+            voice_bar_counts[cur_voice] += 1
+            bar_no = voice_bar_counts[cur_voice]
+            if total_units != expected:
+                kind = "incomplete" if total_units < expected else "overfull"
+                add_mismatch(
+                    "bar_duration",
+                    f"{cur_voice} bar {bar_no} is {kind}: {float(total_units):g}/{float(expected):g} L-units "
+                    "(write complete bars using z rests).",
+                )
+            if has_chord:
+                chord_bars[cur_voice].add((section_idx, bar_no))
+
+    for field in ("X", "M", "L", "Q", "K"):
+        if field not in header_fields:
+            add_mismatch(
+                "missing_header",
+                f"Missing required {field}: header field (SheetSage2-compatible ABC expects X, M, L, Q and K).",
+            )
+    if clip_mode and len(section_markers) > 1:
+        add_mismatch(
+            "multiple_sections",
+            f"Clip import accepts one tune and one section; found {len(section_markers)} % section markers. "
+            "Use whole-song ABC import or remove extra section labels.",
+        )
+
+    section_conflicts = sorted(chord_bars["Vocal"] & chord_bars["Ins"])
+    if section_conflicts:
+        labels = ", ".join(f"bar {b}" for _, b in section_conflicts[:6])
+        add_mismatch(
+            "chord_voice_conflict",
+            f"Chord symbols appear on both Vocal and Ins in the same bar ({labels}). "
+            "Keep quoted chord symbols on only one voice per bar.",
+        )
+
+    parsed = parse_abc(text)
+    if not parsed.sections or not any(len(sec.measures) > 0 for sec in parsed.sections):
+        return {
+            "valid": False,
+            "error": "No musical sections or bars could be parsed from this ABC.",
+            "strict_ok": False,
+            "mismatches": mismatches,
+            "warnings": [m["message"] for m in mismatches],
+        }
+
+    unlabeled = len(active_voice_names) == 0
+    if unlabeled:
+        for sec in parsed.sections:
+            for m in sec.measures:
+                if m.vocal_notes:
+                    m.ins_notes.extend(m.vocal_notes)
+                    m.vocal_notes = []
+
+    _, dialect_warnings = validate_abc_dialect(text)
+    for w in dialect_warnings:
+        add_mismatch("dialect_warning", w)
+
+    all_measures: List[Measure] = [m for sec in parsed.sections for m in sec.measures]
+    bars_json = measures_to_json_bars(all_measures, bpm_fallback=parsed.bpm or 120)
+    ins_count = sum(len(m.ins_notes) for m in all_measures)
+    vocal_count = sum(len(m.vocal_notes) for m in all_measures)
+    chord_count = sum(len(m.chords) for m in all_measures)
+    first_m = all_measures[0] if all_measures else None
+    meter_num = first_m.meter_num if first_m else parsed.meter_num
+    meter_den = first_m.meter_den if first_m else parsed.meter_den
+    key = normalize_key_name(first_m.key) if first_m else normalize_key_name(parsed.key)
+
+    return {
+        "valid": True,
+        "strict_ok": len(mismatches) == 0,
+        "mismatches": mismatches,
+        "warnings": [m["message"] for m in mismatches],
+        "title": parsed.title,
+        "bpm": int(parsed.bpm or 120),
+        "meter": f"{meter_num}/{meter_den}",
+        "meter_num": meter_num,
+        "meter_den": meter_den,
+        "key": key,
+        "sections": len(parsed.sections),
+        "bars": len(all_measures),
+        "bars_json": bars_json,
+        "counts": {
+            "instrumental_notes": ins_count,
+            "vocal_notes": vocal_count,
+            "chords": chord_count,
+            "bars": len(all_measures),
+        },
+        "section_markers": section_markers,
+        "voice_labels": active_voice_names,
+        "routed_unlabeled_to_ins": unlabeled,
+    }
 
 
 def extract_playback_data(sections: List[Section], bpm: int) -> Dict:

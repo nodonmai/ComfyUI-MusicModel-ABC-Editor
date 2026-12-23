@@ -8,6 +8,7 @@ import {
     renderStemAbcDrawer,
 } from "./lib/params_panel.js";
 import { openPianoRollModal } from "./lib/pianoroll.js";
+import { showAbcMismatchDialog } from "./lib/clip_abc_dialog.js";
 import {
     COLLAPSIBLE_SECTION_IDS,
     DEFAULT_SECTION_ORDER,
@@ -543,7 +544,7 @@ app.registerExtension({
             root.tabIndex = 0;
             root.addEventListener("keydown", (e) => {
                 if (e.target && ["INPUT", "TEXTAREA", "SELECT"].includes(e.target.tagName)) return;
-                if (document.querySelector(".ss2-pr-overlay") || document.querySelector(".ss2-cp-overlay")) return;
+                if (document.querySelector(".ss2-pr-overlay") || document.querySelector(".ss2-cp-overlay") || document.querySelector(".cabc-overlay")) return;
                 if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "z") {
                     e.preventDefault();
                     if (e.shiftKey) performRedo();
@@ -1854,6 +1855,35 @@ app.registerExtension({
                         if (!resp.ok || !data?.valid) {
                             alert("ABC validation failed:\n\n" + (data?.error || "Invalid ABC file."));
                             return;
+                        }
+                        let strictData = null;
+                        try {
+                            const sResp = await api.fetchApi("/sheetsage2_abc_editor/parse_clip_abc", {
+                                method: "POST",
+                                headers: { "Content-Type": "application/json" },
+                                body: JSON.stringify({ abc_text: rawText, clip_mode: false }),
+                            });
+                            let sData = {};
+                            try { sData = await sResp.json(); } catch (_) {}
+                            if (!sResp.ok || !sData?.valid) {
+                                alert("ABC strict check failed:\n\n" + (sData?.error || "Could not analyze ABC."));
+                                return;
+                            }
+                            strictData = sData;
+                        } catch (strictErr) {
+                            alert("ABC strict check request failed: " + (strictErr?.message || strictErr));
+                            return;
+                        }
+                        const mismatches = Array.isArray(strictData?.mismatches) ? strictData.mismatches : [];
+                        if (mismatches.length) {
+                            const proceed = await showAbcMismatchDialog({
+                                title: `Import ABC — ${file.name}`,
+                                summary: `${mismatches.length} non-conforming item(s) found outside the SheetSage2 / Yue2 / ACE Flash v1-safe ABC subset.`,
+                                mismatches,
+                                actionLabel: "Import anyway (best-effort)",
+                                cancelLabel: "Cancel",
+                            });
+                            if (!proceed) return;
                         }
                         openAbcImportModal({ rawText, filename: file.name, validation: data });
                     } catch (err) {
