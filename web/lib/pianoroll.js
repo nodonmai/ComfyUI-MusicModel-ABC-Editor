@@ -135,7 +135,7 @@ function injectPianoRollStyles() {
             height: 8px;
             margin: 0;
             border-radius: 999px;
-            background: linear-gradient(to right, #38bdf8 0%, #38bdf8 var(--pct, 0%), #2a3346 var(--pct, 0%), #2a3346 100%);
+            background: linear-gradient(to right, #4ade80 0%, #4ade80 var(--pct, 0%), #2a3346 var(--pct, 0%), #2a3346 100%);
             outline: none;
             cursor: pointer;
         }
@@ -145,18 +145,18 @@ function injectPianoRollStyles() {
             width: 14px;
             height: 14px;
             border-radius: 50%;
-            background: #38bdf8;
+            background: #4ade80;
             border: 2px solid #1b202c;
-            box-shadow: 0 0 0 1px #38bdf8;
+            box-shadow: 0 0 0 1px #4ade80;
             cursor: pointer;
         }
         .ss2-pr-seek::-moz-range-thumb {
             width: 12px;
             height: 12px;
             border-radius: 50%;
-            background: #38bdf8;
+            background: #4ade80;
             border: 2px solid #1b202c;
-            box-shadow: 0 0 0 1px #38bdf8;
+            box-shadow: 0 0 0 1px #4ade80;
             cursor: pointer;
         }
         .ss2-pr-seek::-moz-range-track {
@@ -174,7 +174,7 @@ function injectPianoRollStyles() {
         .ss2-pr-barind {
             font-size: 11px;
             font-weight: 700;
-            color: #38bdf8;
+            color: #4ade80;
             white-space: nowrap;
         }
         .ss2-pr-controls {
@@ -817,7 +817,7 @@ export function openPianoRollModal({
     barIndEl.title = "Current bar";
     transport.appendChild(barIndEl);
 
-    for (const [mKey, mLbl] of [["vocal", "V-Mute"], ["ins", "I-Mute"], ["chords", "C-Mute"]]) {
+    for (const [mKey, mLbl] of [["ins", "I-Mute"], ["chords", "C-Mute"], ["vocal", "V-Mute"]]) {
         const mb = document.createElement("button");
         mb.type = "button";
         mb.className = "ss2-pr-btn";
@@ -1597,7 +1597,7 @@ export function openPianoRollModal({
     const harmBar = document.createElement("div");
     harmBar.className = "ss2-pr-harmony";
     const harmLbl = document.createElement("span");
-    harmLbl.textContent = "🎸 Chords & Snap:";
+    harmLbl.textContent = "🎼 Chords & Snap:";
     harmLbl.style.fontWeight = "700";
     harmBar.appendChild(harmLbl);
 
@@ -2022,10 +2022,10 @@ export function openPianoRollModal({
 
         if (editVoice === "vocal") {
             drawVoice("ins", "rgba(56, 189, 248, 0.25)", "", false);
-            drawVoice("vocal", "#ec4899", "#fbcfe8", true);
+            drawVoice("vocal", "#f472b6", "#fbcfe8", true);
         } else {
-            drawVoice("vocal", "rgba(236, 72, 153, 0.25)", "", false);
-            drawVoice("ins", "#0ea5e9", "#bae6fd", true);
+            drawVoice("vocal", "rgba(244, 114, 182, 0.25)", "", false);
+            drawVoice("ins", "#38bdf8", "#bae6fd", true);
         }
 
         if (dragState?.mode === "box") {
@@ -2056,7 +2056,7 @@ export function openPianoRollModal({
 
         if (playheadQ >= 0) {
             const px = Math.round(playheadQ * pxPerQ) + 0.5;
-            ctx.strokeStyle = "#facc15";
+            ctx.strokeStyle = "#4ade80";
             ctx.lineWidth = 2;
             ctx.beginPath();
             ctx.moveTo(px, 0);

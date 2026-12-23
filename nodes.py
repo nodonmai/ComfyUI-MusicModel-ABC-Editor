@@ -1142,6 +1142,7 @@ def process_abc_arrangement(
                 "length_mode_active": False,
                 "vocal_note_count": 0,
                 "ins_note_count": 0,
+                "chord_count": 0,
                 "effective_bpm": _resolve_effective_bpm(header, 120),
                 "effective_meter": "4/4",
                 "effective_key": "C",
@@ -1216,6 +1217,7 @@ def process_abc_arrangement(
                 "length_mode_active": False,
                 "vocal_note_count": 0,
                 "ins_note_count": 0,
+                "chord_count": 0,
                 "effective_bpm": eff_bpm_empty,
                 "effective_meter": f"{main_score.meter_num}/{main_score.meter_den}",
                 "effective_key": main_score.key,
@@ -1581,6 +1583,7 @@ def process_abc_arrangement(
     total_bars = sum(len(s.measures) for s in assembled_sections)
     vocal_note_count = sum(len(m.vocal_notes) for s in assembled_sections for m in s.measures)
     ins_note_count = sum(len(m.ins_notes) for s in assembled_sections for m in s.measures)
+    chord_count = sum(len(m.chords) for s in assembled_sections for m in s.measures)
     first_m = assembled_sections[0].measures[0] if (assembled_sections and assembled_sections[0].measures) else None
 
     stats: Dict[str, Any] = {
@@ -1592,6 +1595,7 @@ def process_abc_arrangement(
         "length_mode_active": length_mode_active,
         "vocal_note_count": vocal_note_count,
         "ins_note_count": ins_note_count,
+        "chord_count": chord_count,
         "parse_combo": parse_combo,
         "note_merge_mode": note_merge_mode,
         "note_merge_chords": note_merge_chords,

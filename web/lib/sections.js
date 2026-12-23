@@ -70,7 +70,7 @@ export function normalizeLayout(raw) {
     if (raw && typeof raw === "object") {
         if (Array.isArray(raw.order)) {
             rawOrder = raw.order.filter((id) => DEFAULT_SECTION_ORDER.includes(id));
-            // Migrate the previous default order to the new default (with Note Merging & moved Appends Rules).
+            // Migrate the previous default order to the new default (with Note Merging & moved Append Rules).
             if (rawOrder.length === LEGACY_DEFAULT_SECTION_ORDER.length
                 && rawOrder.every((id, i) => id === LEGACY_DEFAULT_SECTION_ORDER[i])) {
                 out.order = [...DEFAULT_SECTION_ORDER];
@@ -300,7 +300,7 @@ export function buildSection(secId, idxInOrder, ctx) {
         cacheBtn.onclick = (e) => { e.stopPropagation(); ctx.toggleCacheDrawer(); };
         panel.appendChild(makeStandardHeader({
             secId, idxInOrder,
-            titleText: "🎼 ABC Controls",
+            titleText: "🎶 ABC Controls",
             hdrClass: "ss2-panel-hdr-abcctrl",
             panelEl: panel,
             rightExtras: [cacheBtn],
@@ -318,7 +318,7 @@ export function buildSection(secId, idxInOrder, ctx) {
 
         const dawAbcBtn = document.createElement("button");
         dawAbcBtn.className = `ss2-btn ${ctx.showDawAbcDrawer ? "primary" : ""}`;
-        dawAbcBtn.textContent = "🎼 Display DAW ABC";
+        dawAbcBtn.textContent = "🎶 Display DAW ABC";
         dawAbcBtn.title = "Show/hide the ABC after current changes in DAW and other settings";
         dawAbcBtn.onclick = () => ctx.toggleDawAbcDrawer();
 
@@ -331,7 +331,7 @@ export function buildSection(secId, idxInOrder, ctx) {
         const midiExpBtn = document.createElement("button");
         midiExpBtn.className = "ss2-btn";
         midiExpBtn.textContent = "💾 Export MIDI";
-        midiExpBtn.title = "Download arranged Vocal, Ins & Chords as a multi-track .mid file";
+        midiExpBtn.title = "Download arranged Instrumental, Chords & Vocal as a multi-track .mid file";
         midiExpBtn.disabled = !(stats.total_bars > 0);
         midiExpBtn.onclick = () => ctx.exportMidi();
 
@@ -383,7 +383,7 @@ export function buildSection(secId, idxInOrder, ctx) {
         });
     }
 
-    // 2c) Global Seed for Remix %s (permanently fixed panel, between Global and Panel Controls)
+    // 2c) Global Seed for Remix % (permanently fixed panel, between Global and Panel Controls)
     if (secId === "seed_controls") {
         const seedTooltip = "Global seed for remixing — affects the Global Remix % slider and the individual Remix % sliders in the DAW cards. Same seed + same settings = same remix; changing the seed changes which remixed bars/chords/notes are selected.";
         const panel = document.createElement("div");
@@ -391,7 +391,7 @@ export function buildSection(secId, idxInOrder, ctx) {
         panel.title = seedTooltip;
         const hdr = makeStandardHeader({
             secId, idxInOrder,
-            titleText: "🎲 Global Seed for Remix %s",
+            titleText: "🎲 Global Seed for Remix %",
             hdrClass: "ss2-panel-hdr-seed",
             collapsible: false,
             staticHeader: true,
@@ -961,8 +961,18 @@ export function buildSection(secId, idxInOrder, ctx) {
                     infoBar.appendChild(mkPill([["🔄 Transcribed ", "#c084fc", true], [`(${tCache.transcribed})`, "#d8b4fe", false], [" · ", "#475569", false], [tCache.mode, "#cbd5e1", true]], "", "#a855f7", "Freshly transcribed with SheetSage2AudioToABC"));
                 }
             }
-            if (stats.vocal_note_count === 0) infoBar.appendChild(mkPill([["🛡 ", "#4ade80", true], ["0 vocal", "#4ade80", true], [" · ", "#475569", false], [`${stats.ins_note_count} ins`, "#38bdf8", true]], "", "#10b981"));
-            else infoBar.appendChild(mkPill([["🎤 ", "#f472b6", false], [`${stats.vocal_note_count}v`, "#f472b6", true], [" · 🎹 ", "#94a3b8", false], [`${stats.ins_note_count}i`, "#38bdf8", true]]));
+            const insCount = Math.max(0, Number(stats.ins_note_count) || 0);
+            const chordCount = Math.max(0, Number(stats.chord_count) || 0);
+            const vocalCount = Math.max(0, Number(stats.vocal_note_count) || 0);
+            const noteCounts = [
+                ["🎸 ", "#38bdf8", false], [`${insCount}i`, "#38bdf8", true],
+                [" · 🎼 ", "#fbbf24", false], [`${chordCount}c`, "#fbbf24", true],
+            ];
+            if (vocalCount === 0) {
+                infoBar.appendChild(mkPill([...noteCounts, [" · 🛡 ", "#4ade80", false], ["0 vocal", "#4ade80", true]], "", "#10b981"));
+            } else {
+                infoBar.appendChild(mkPill([...noteCounts, [" · 🎤 ", "#f472b6", false], [`${vocalCount}v`, "#f472b6", true]]));
+            }
             infoBar.appendChild(mkPill(stats.validation_ok ? "✓ SheetSage2 Valid" : `⚠ ${stats.validation_warnings?.[0] || "Check"}`, stats.validation_ok ? "ok" : "warn"));
         } else {
             const emptyHint = (Array.isArray(stats.validation_warnings) && stats.validation_warnings[0])
@@ -973,7 +983,7 @@ export function buildSection(secId, idxInOrder, ctx) {
         return panel;
     }
 
-    // 5) Appends Rules
+    // 5) Append Rules
     if (secId === "params") {
         return renderParamsPanel({
             state,
@@ -998,6 +1008,14 @@ export function buildSection(secId, idxInOrder, ctx) {
         }, ctx));
         if (!isOpen) return panel;
 
+        const fmtDawTime = (sec) => {
+            const tenthsTotal = Math.max(0, Math.round((Number(sec) || 0) * 10));
+            const m = Math.floor(tenthsTotal / 600);
+            const s = Math.floor((tenthsTotal % 600) / 10);
+            const tenth = tenthsTotal % 10;
+            return `${m}:${String(s).padStart(2, "0")}.${tenth}`;
+        };
+
         const dawTransport = document.createElement("div");
         dawTransport.className = "ss2-subrow";
         const previewTitle = document.createElement("div");
@@ -1005,19 +1023,50 @@ export function buildSection(secId, idxInOrder, ctx) {
         previewTitle.innerHTML = `<strong>Simple DAW Preview:</strong> plays the current DAW with a selectable simple instrument sound (no downloads — built-in WebAudio synthesis)`;
         dawTransport.appendChild(previewTitle);
 
+        const transportRow = document.createElement("div");
+        transportRow.className = "ss2-daw-preview-row";
+
         const playBtn = document.createElement("button");
-        playBtn.className = `ss2-btn ${ctx.synth.isPlaying ? "playing" : "primary"}`;
-        playBtn.textContent = ctx.synth.isPlaying ? "■ Stop" : "▶ Play";
+        playBtn.type = "button";
+        playBtn.className = "ss2-btn primary";
+        playBtn.textContent = "▶ Play";
         playBtn.title = "Syncs current DAW arrangement & plays audio preview";
-        playBtn.onclick = () => ctx.togglePlay(playBtn);
-        dawTransport.appendChild(playBtn);
+        transportRow.appendChild(playBtn);
+
+        const stopBtn = document.createElement("button");
+        stopBtn.type = "button";
+        stopBtn.className = "ss2-btn";
+        stopBtn.textContent = "⏹ Stop";
+        stopBtn.title = "Stop playback and return to the start";
+        transportRow.appendChild(stopBtn);
+
+        const seekWrap = document.createElement("div");
+        seekWrap.className = "ss2-daw-seek-wrap";
+        const curTimeLbl = document.createElement("span");
+        curTimeLbl.className = "ss2-daw-time";
+        curTimeLbl.title = "Current position";
+        curTimeLbl.textContent = "0:00.0";
+        const seekInp = document.createElement("input");
+        seekInp.type = "range";
+        seekInp.className = "ss2-daw-seek";
+        seekInp.min = "0";
+        seekInp.max = "0";
+        seekInp.step = "0.01";
+        seekInp.value = "0";
+        seekInp.title = "Seek / scrub through the DAW preview";
+        const totalTimeLbl = document.createElement("span");
+        totalTimeLbl.className = "ss2-daw-time";
+        totalTimeLbl.title = "Total DAW preview duration";
+        totalTimeLbl.textContent = "/ 0:00.0";
+        seekWrap.append(curTimeLbl, seekInp, totalTimeLbl);
+        transportRow.appendChild(seekWrap);
 
         const previewBtn = document.createElement("button");
         previewBtn.className = "ss2-btn";
         previewBtn.textContent = "↻ Preview";
         previewBtn.title = "Re-sync ABC output, song info, and DAW playback preview from current arrangement";
         previewBtn.onclick = () => ctx.runLivePreview();
-        dawTransport.appendChild(previewBtn);
+        transportRow.appendChild(previewBtn);
 
         const instWrap = document.createElement("div");
         instWrap.className = "ss2-mix-ch ss2-preview-instrument";
@@ -1041,9 +1090,19 @@ export function buildSection(secId, idxInOrder, ctx) {
             ctx.syncWidget?.();
         };
         instWrap.append(instLbl, instSel);
-        dawTransport.appendChild(instWrap);
+        transportRow.appendChild(instWrap);
 
-        for (const [key, label, dotColor] of [["vocal", "Vocal", "#f472b6"], ["ins", "Inst.", "#38bdf8"], ["chords", "Chords", "#fbbf24"]]) {
+        dawTransport.appendChild(transportRow);
+
+        // Volume controls in a dedicated row below: Master first, then Instrumental → Chords → Vocal.
+        const mixerRow = document.createElement("div");
+        mixerRow.className = "ss2-daw-mixer-row";
+        for (const [key, label, dotColor, tip] of [
+            ["master", "Master", "#a78bfa", "Master preview volume (scales all channels below)"],
+            ["ins", "Instrumental", "#38bdf8", "Instrumental melody preview volume"],
+            ["chords", "Chords", "#fbbf24", "Chords preview volume"],
+            ["vocal", "Vocal", "#f472b6", "Vocal melody preview volume"],
+        ]) {
             const ch = ctx.synth.mixer[key];
             const wrap = document.createElement("div");
             wrap.className = "ss2-mix-ch";
@@ -1051,6 +1110,11 @@ export function buildSection(secId, idxInOrder, ctx) {
             dot.style.cssText = `width:8px;height:8px;border-radius:50%;background:${dotColor};display:inline-block;`;
             const lbl = document.createElement("span");
             lbl.textContent = label;
+            lbl.title = tip;
+            if (key === "master") {
+                lbl.style.fontWeight = "700";
+                lbl.style.color = dotColor;
+            }
             const mBtn = document.createElement("button");
             mBtn.className = `ss2-mute-btn ${ch.muted ? "muted" : ""}`;
             mBtn.textContent = "M";
@@ -1063,12 +1127,109 @@ export function buildSection(secId, idxInOrder, ctx) {
             const rng = document.createElement("input");
             rng.type = "range"; rng.min = 0; rng.max = 100;
             rng.value = Math.round(ch.vol * 100);
-            rng.title = `${label} preview volume`;
+            rng.title = tip;
+            rng.style.accentColor = dotColor;
             rng.oninput = () => { ch.vol = Number(rng.value) / 100; ctx.synth.applyMixerGains(); };
             wrap.append(dot, lbl, mBtn, rng);
-            dawTransport.appendChild(wrap);
+            mixerRow.appendChild(wrap);
         }
+        dawTransport.appendChild(mixerRow);
         panel.appendChild(dawTransport);
+
+        const getTotalSec = () => Math.max(0, Number(ctx.playback?.duration_sec ?? ctx.stats?.duration_sec ?? 0));
+        let isScrubbingSeek = false;
+        let seekWasPlaying = false;
+        let rafId = 0;
+
+        const updateDawTransportUI = () => {
+            const total = getTotalSec();
+            const curRaw = (ctx.synth.isPlaying || ctx.synth.isPaused)
+                ? ctx.synth.getCurrentTime()
+                : Number(ctx.getDawSeekSec?.() || 0);
+            const cur = Math.max(0, Math.min(total, Number(curRaw) || 0));
+            seekInp.max = String(total > 0 ? total : 0);
+            seekInp.disabled = total <= 0;
+            if (!isScrubbingSeek) seekInp.value = String(cur);
+            const shown = Math.max(0, Math.min(total, Number(seekInp.value) || 0));
+            const pct = total > 0 ? (shown / total) * 100 : 0;
+            seekInp.style.background = `linear-gradient(to right, #4ade80 0%, #4ade80 ${pct}%, #2a3346 ${pct}%, #2a3346 100%)`;
+            curTimeLbl.textContent = fmtDawTime(isScrubbingSeek ? shown : cur);
+            totalTimeLbl.textContent = total > 0 ? `/ ${fmtDawTime(total)}` : "/ 0:00.0";
+            if (ctx.synth.isPlaying) {
+                playBtn.textContent = "⏸ Pause";
+                playBtn.title = "Pause playback";
+            } else if (ctx.synth.isPaused) {
+                playBtn.textContent = "▶ Resume";
+                playBtn.title = "Resume playback from paused position";
+            } else {
+                playBtn.textContent = "▶ Play";
+                playBtn.title = "Syncs current DAW arrangement & plays audio preview";
+            }
+            playBtn.disabled = false;
+            stopBtn.disabled = !(ctx.synth.isPlaying || ctx.synth.isPaused);
+        };
+        const tick = () => {
+            rafId = 0;
+            if (!seekInp.isConnected) return;
+            updateDawTransportUI();
+            if (ctx.synth.isPlaying) rafId = requestAnimationFrame(tick);
+        };
+        const ensureTick = () => {
+            if (!rafId && ctx.synth.isPlaying) rafId = requestAnimationFrame(tick);
+        };
+
+        playBtn.onclick = async () => {
+            if (ctx.synth.isPlaying) {
+                ctx.pauseDawPlayback?.();
+                updateDawTransportUI();
+                return;
+            }
+            if (ctx.synth.isPaused) {
+                ctx.resumeDawPlayback?.();
+                updateDawTransportUI();
+                ensureTick();
+                return;
+            }
+            playBtn.disabled = true;
+            playBtn.textContent = "⏳ Syncing...";
+            await ctx.startDawPlayback?.();
+            if (playBtn.isConnected) {
+                updateDawTransportUI();
+                ensureTick();
+            }
+        };
+        stopBtn.onclick = () => {
+            ctx.stopDawPlayback?.();
+            updateDawTransportUI();
+        };
+
+        seekInp.oninput = () => {
+            isScrubbingSeek = true;
+            const v = Number(seekInp.value) || 0;
+            if (ctx.synth.isPlaying) {
+                ctx.pauseDawPlayback?.();
+                seekWasPlaying = true;
+            }
+            ctx.seekDawPlayback?.(v);
+            ctx.setDawSeekSec?.(v);
+            updateDawTransportUI();
+        };
+        const finishSeek = () => {
+            if (!isScrubbingSeek) return;
+            isScrubbingSeek = false;
+            const v = Number(seekInp.value) || 0;
+            ctx.seekDawPlayback?.(v);
+            ctx.setDawSeekSec?.(v);
+            if (seekWasPlaying && ctx.synth.isPaused) ctx.resumeDawPlayback?.();
+            seekWasPlaying = false;
+            updateDawTransportUI();
+            ensureTick();
+        };
+        seekInp.onchange = finishSeek;
+        seekInp.onpointerup = finishSeek;
+
+        updateDawTransportUI();
+        ensureTick();
         return panel;
     }
 
@@ -1155,7 +1316,7 @@ export function buildSection(secId, idxInOrder, ctx) {
             const endSel = document.createElement("select");
             endSel.className = "ss2-select";
             endSel.style.cssText = "width:auto;font-size:10px;padding:1px 4px;";
-            endSel.title = "Ending style used by + Add Ending. Outputs with no % outro last clip automatically get an ABC Fade Out ending (2-bar tied tonic hold + 2 silent tail bars). Works even on a fresh node / blank timeline using current header meter/key/BPM.";
+            endSel.title = "Ending (Outro) style used by + Add Ending (Outro). Outputs with no Ending (Outro) last clip (% outro) automatically get an ABC Fade Out ending (2-bar tied tonic hold + 2 silent tail bars). Works even on a fresh node / blank timeline using current header meter/key/BPM.";
             const curPick = state.header?.ending_picker || "flourish";
             for (const [ev, elbl] of ENDING_OPTIONS) {
                 const o = document.createElement("option");
@@ -1164,7 +1325,7 @@ export function buildSection(secId, idxInOrder, ctx) {
                 endSel.appendChild(o);
             }
             endSel.onchange = () => { state.header.ending_picker = endSel.value; ctx.syncWidget(); };
-            const addEndBtn = mkBtn("+ Add Ending", "Generate an editable % outro clip and append it (works on fresh/blank timelines; all styles end on a full held tonic bar + 2 silent tail bars)", () => ctx.addGeneratedEndingClip(), false, "accent");
+            const addEndBtn = mkBtn("+ Add Ending (Outro)", "Generate an editable Ending (Outro) clip (% outro) and append it (works on fresh/blank timelines; all styles end on a full held tonic bar + 2 silent tail bars)", () => ctx.addGeneratedEndingClip(), false, "accent");
             endChip.append(endTag, endSel, addEndBtn);
             poolWrap.appendChild(endChip);
         }

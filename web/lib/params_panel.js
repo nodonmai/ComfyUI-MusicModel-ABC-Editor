@@ -20,27 +20,27 @@ export const MULTIPLIER_OPTIONS = [
 ];
 
 const VOICE_MODE_OPTIONS = [
-    ["both", "Vocal + Ins + Chords (Standard)"],
-    ["inst_takeover", "Inst. Takeover (Vocal->Ins + Mute Vocal)"],
-    ["inst_fill_rests", "Inst. Fill Rests (Keep Ins + Fill from Vocal)"],
+    ["both", "Inst. + Chords + Vocal (Standard)"],
+    ["inst_takeover", "Inst. Takeover (Vocal → Inst. + Mute Vocal)"],
+    ["inst_fill_rests", "Inst. Fill Rests (Keep Inst. + Fill from Vocal)"],
     ["inst_takeover_no_chords", "Inst. Takeover — No Chords (YuE2 melody)"],
-    ["ins_only", "Ins Only + Chords (Mute Vocal)"],
-    ["ins_only_no_chords", "Ins Only, No Chords (Mute Vocal & Chords)"],
+    ["ins_only", "Inst. Only + Chords (Mute Vocal)"],
+    ["ins_only_no_chords", "Inst. Only, No Chords (Mute Vocal & Chords)"],
     ["melody_only", "Melody Only (Both Voices, No Chords)"],
-    ["vocal_only", "Vocal Only + Chords (Mute Ins)"],
-    ["vocal_only_no_chords", "Vocal Only, No Chords (Mute Ins & Chords)"],
+    ["vocal_only", "Vocal Only + Chords (Mute Inst.)"],
+    ["vocal_only_no_chords", "Vocal Only, No Chords (Mute Inst. & Chords)"],
     ["spoken_word", "Chords Only (Spoken Word)"],
 ];
 
 const PARSE_COMBO_BUTTONS = [
-    { value: "all", label: "🎸🎼🎤 All", color: "#a855f7", tip: "Standard: Instrumental + Chords + Vocal (V: Voice Mode applies)" },
-    { value: "ins+chords", label: "🎸🎼 Ins + Chords", color: "#22d3ee", tip: "Instrumental notes + chord symbols (all vocals removed)" },
-    { value: "ins+vocal", label: "🎸🎤 Ins + Vocal", color: "#818cf8", tip: "Instrumental + Vocal melody notes (all chords removed)" },
+    { value: "all", label: "🎸🎼🎤 All", color: "#a855f7", tip: "Standard: Instrumental + Chords + Vocal (Voice Mode applies)" },
+    { value: "ins+chords", label: "🎸🎼 Inst. + Chords", color: "#22d3ee", tip: "Instrumental notes + chord symbols (all vocals removed)" },
+    { value: "ins+vocal", label: "🎸🎤 Inst. + Vocal", color: "#818cf8", tip: "Instrumental + Vocal melody notes (all chords removed)" },
     { value: "chords+vocal", label: "🎼🎤 Chords + Vocal", color: "#f59e0b", tip: "Chord symbols + Vocal melody notes (all instrumental notes removed)" },
 ];
 
 const PARSE_ONLY_LABELS = {
-    ins: "🎸 Ins Only",
+    ins: "🎸 Inst. Only",
     chords: "🎼 Chords Only",
     vocal: "🎤 Vocal Only",
 };
@@ -241,7 +241,7 @@ export function renderInstrumentalLockPanel({
     // Voice Mode is locked to the dropdown option equivalent of the selected Parse Mode
     // for any non-All combo; in All (Standard) mode the raw user choice is used/editable.
     let voiceExtra = {};
-    let voiceHelp = "Choose how V: Vocal & V: Ins are emitted. 'Inst. Takeover' moves Vocal melody into Ins and mutes V: Vocal.";
+    let voiceHelp = "Choose how V: Vocal & V: Ins are emitted. 'Inst. Takeover' moves Vocal melody into the Instrumental track and mutes V: Vocal.";
     if (noteMergeActive) {
         voiceExtra = { disabled: true, title: "Note Merging is active — Voice Mode is overridden for main abc." };
         voiceHelp = "Note Merging is active and overrides Voice Mode / Parse Mode for main abc. Turn Note Merging Off in the Note Merging panel to use these controls.";
@@ -349,7 +349,7 @@ export function renderInstrumentalLockPanel({
         const note = document.createElement("div");
         const noteCls = (hasChords && !hasVocal) ? " chords-on" : (hasVocal ? " vocal-on" : "");
         note.className = `ss2-instrlock-note${noteCls}`;
-        note.textContent = `Parse Mode ${activeLabel} is active on main abc — excluded components are skipped non-destructively (DAW notes stay intact; Voice Mode is locked to the matching dropdown option while a custom combo is active). The separate stem outputs always stay pure (instrumental_abc = Ins only, chords_abc = Chords only, vocal_abc = Vocal only).`;
+        note.textContent = `Parse Mode ${activeLabel} is active on main abc — excluded components are skipped non-destructively (DAW notes stay intact; Voice Mode is locked to the matching dropdown option while a custom combo is active). The separate stem outputs always stay pure (instrumental_abc = Instrumental only, chords_abc = Chords only, vocal_abc = Vocal only).`;
         panel.appendChild(note);
     }
 
@@ -358,10 +358,10 @@ export function renderInstrumentalLockPanel({
 
 const NOTE_MERGE_MODE_OPTIONS = [
     { value: "off", label: "Off", color: "#94a3b8", tip: "Off — main abc uses Parse Mode / Voice Mode as above" },
-    { value: "vocal_to_ins_takeover", label: "🎤→🎸 Takeover", color: "#38bdf8", tip: "Vocal → Ins Takeover (Vocal priority — Ins fills gaps)" },
-    { value: "vocal_to_ins_fill", label: "🎤→🎸 Fill Rests", color: "#22d3ee", tip: "Vocal → Ins Fill Rests (Ins priority — Vocal fills Ins rests)" },
-    { value: "ins_to_vocal_takeover", label: "🎸→🎤 Takeover", color: "#f472b6", tip: "Ins → Vocal Takeover (Ins priority — Vocal fills gaps; model may sing Ins notes)" },
-    { value: "ins_to_vocal_fill", label: "🎸→🎤 Fill Rests", color: "#c084fc", tip: "Ins → Vocal Fill Rests (Vocal priority — Ins fills Vocal rests; model may sing Ins notes)" },
+    { value: "vocal_to_ins_takeover", label: "🎤→🎸 Takeover", color: "#38bdf8", tip: "Vocal → Instrumental Takeover (Vocal priority — Instrumental fills gaps)" },
+    { value: "vocal_to_ins_fill", label: "🎤→🎸 Fill Rests", color: "#22d3ee", tip: "Vocal → Instrumental Fill Rests (Instrumental priority — Vocal fills Instrumental rests)" },
+    { value: "ins_to_vocal_takeover", label: "🎸→🎤 Takeover", color: "#f472b6", tip: "Instrumental → Vocal Takeover (Instrumental priority — Vocal fills gaps; model may sing Instrumental notes)" },
+    { value: "ins_to_vocal_fill", label: "🎸→🎤 Fill Rests", color: "#c084fc", tip: "Instrumental → Vocal Fill Rests (Vocal priority — Instrumental fills Vocal rests; model may sing Instrumental notes)" },
 ];
 
 const NOTE_MERGE_CHORDS_OPTIONS = [
@@ -371,10 +371,10 @@ const NOTE_MERGE_CHORDS_OPTIONS = [
 
 const NOTE_MERGE_DETAILS = {
     off: "Note Merging is Off: main abc follows Parse Mode / title-bar quick presets / Voice Mode as usual.",
-    vocal_to_ins_takeover: "Vocal melody becomes the lead in V: Ins; original Ins notes only fill gaps where Vocal is silent; V: Vocal is emptied (may be treated as instrumental).",
-    vocal_to_ins_fill: "V: Ins stays the lead; Vocal notes are inserted only into Ins rests/gaps; V: Vocal is emptied (may be treated as instrumental).",
-    ins_to_vocal_takeover: "Ins melody moves into V: Vocal as lead — the model may sing the instrumental notes; original Vocal notes only fill gaps where Ins is silent; V: Ins is emptied.",
-    ins_to_vocal_fill: "V: Vocal stays the lead; Ins notes are inserted only into Vocal rests/gaps — the model may sing those instrumental notes; V: Ins is emptied.",
+    vocal_to_ins_takeover: "Vocal melody becomes the lead in the Instrumental track; original Instrumental notes only fill gaps where Vocal is silent; V: Vocal is emptied (may be treated as instrumental).",
+    vocal_to_ins_fill: "The Instrumental track stays the lead; Vocal notes are inserted only into Instrumental rests/gaps; V: Vocal is emptied (may be treated as instrumental).",
+    ins_to_vocal_takeover: "Instrumental melody moves into V: Vocal as lead — the model may sing the instrumental notes; original Vocal notes only fill gaps where Instrumental is silent; the Instrumental track is emptied.",
+    ins_to_vocal_fill: "V: Vocal stays the lead; Instrumental notes are inserted only into Vocal rests/gaps — the model may sing those instrumental notes; the Instrumental track is emptied.",
 };
 
 export function renderNoteMergingPanel({
@@ -508,7 +508,7 @@ export function renderParamsPanel({
     hdrLeft.className = "ss2-hdr-left";
     if (headerExtras?.gripEl) hdrLeft.appendChild(headerExtras.gripEl);
     const paramTitle = document.createElement("span");
-    paramTitle.textContent = "🔗 Appends Rules";
+    paramTitle.textContent = "🔗 Append Rules";
     hdrLeft.appendChild(paramTitle);
     paramHdr.appendChild(hdrLeft);
 
@@ -604,7 +604,7 @@ export function renderParamsPanel({
 
     const h = state.header;
 
-    const gApp = mkGroup("Appends & Timeline Rules", "#f59e0b");
+    const gApp = mkGroup("Append & Timeline Rules", "#f59e0b");
     addField(
         gApp,
         "Conform Append Keys",

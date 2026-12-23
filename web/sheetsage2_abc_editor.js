@@ -353,6 +353,7 @@ app.registerExtension({
             let manualAbcDrafts = {};
             let displayAbcStatus = {};
             let activePlayIdx = -1;
+            let dawSeekSec = 0;
             let lastSectionsScroll = 0;
             let lastFocusTarget = null;
             let isExpandedFit = false;
@@ -1798,6 +1799,56 @@ app.registerExtension({
                 return bar;
             };
 
+            const updateDawActiveClip = (secIdx) => {
+                activePlayIdx = secIdx;
+                root.querySelectorAll(".ss2-clip").forEach((c, idx) => c.classList.toggle("active-play", idx === secIdx));
+            };
+            const startDawPlayback = async () => {
+                if (document.activeElement && root.contains(document.activeElement)) document.activeElement.blur();
+                await runLivePreview();
+                const pb = cachedPayload?.playback;
+                const dur = Math.max(0, Number(pb?.duration_sec) || 0);
+                let pos = Math.max(0, Number(dawSeekSec) || 0);
+                if (pos >= dur - 1e-4) pos = 0;
+                dawSeekSec = pos;
+                const started = synth.play(
+                    pb,
+                    (secIdx) => updateDawActiveClip(secIdx),
+                    () => {
+                        dawSeekSec = 0;
+                        updateDawActiveClip(-1);
+                        render();
+                    },
+                    pos
+                );
+                if (started) render();
+                return started;
+            };
+            const pauseDawPlayback = () => {
+                if (!synth.isPlaying) return;
+                synth.pause();
+                dawSeekSec = synth.getCurrentTime();
+            };
+            const resumeDawPlayback = () => {
+                if (!synth.isPaused) return;
+                synth.resume();
+            };
+            const stopDawPlayback = () => {
+                synth.stop();
+                dawSeekSec = 0;
+                updateDawActiveClip(-1);
+            };
+            const setDawSeekSec = (sec) => {
+                dawSeekSec = Math.max(0, Number(sec) || 0);
+            };
+            const seekDawPlayback = (sec) => {
+                const total = Math.max(0, Number(cachedPayload?.playback?.duration_sec ?? cachedPayload?.stats?.duration_sec ?? 0));
+                const clamped = Math.max(0, Math.min(total, Number(sec) || 0));
+                dawSeekSec = clamped;
+                if (synth.isPlaying || synth.isPaused) synth.seek(clamped);
+                return clamped;
+            };
+
             const render = () => {
                 const prevScroll = root.querySelector(":scope > .ss2-sections-scroll");
                 if (prevScroll) lastSectionsScroll = prevScroll.scrollTop;
@@ -1893,22 +1944,9 @@ app.registerExtension({
                     randomizeTitles, randomizeClipsSetup, randomizeBoth, randomizeAllChaos, randomizeClipContents,
                     orderTimelineByMain, orderTimelineIntroToOutro, orderTimelineByBars,
                     orderTitlesByMain, orderTitlesIntroToOutro, orderTitlesByLyricsInput,
-                    togglePlay: async (playBtn) => {
-                        if (synth.isPlaying) { synth.stop(() => { activePlayIdx = -1; render(); }); return; }
-                        if (document.activeElement && root.contains(document.activeElement)) document.activeElement.blur();
-                        playBtn.disabled = true;
-                        playBtn.textContent = "⏳ Syncing...";
-                        await runLivePreview();
-                        synth.play(
-                            cachedPayload?.playback,
-                            (secIdx) => {
-                                activePlayIdx = secIdx;
-                                root.querySelectorAll(".ss2-clip").forEach((c, idx) => c.classList.toggle("active-play", idx === secIdx));
-                            },
-                            () => { activePlayIdx = -1; render(); }
-                        );
-                        render();
-                    },
+                    playback: cachedPayload?.playback || null,
+                    startDawPlayback, pauseDawPlayback, resumeDawPlayback, stopDawPlayback,
+                    seekDawPlayback, setDawSeekSec, getDawSeekSec: () => dawSeekSec,
                     selectAllClips: () => { state.timeline.forEach((c) => { c.selected = true; c.sel_order = ++selOrderCounter; }); render(); },
                     clearClipSelection: () => { state.timeline.forEach((c) => { c.selected = false; c.sel_order = 0; }); render(); },
                     toggleClipSelect: (clip, checked) => { clip.selected = checked; clip.sel_order = checked ? ++selOrderCounter : 0; render(); },
@@ -2086,7 +2124,7 @@ app.registerExtension({
                 // (non-draggable, non-selectable, non-collapsible)
                 appendSection(root, "global_controls", -1);
 
-                // Global Seed for Remix %s is permanently fixed between Global Controls and Panel Controls
+                // Global Seed for Remix % is permanently fixed between Global Controls and Panel Controls
                 appendSection(root, "seed_controls", -1);
 
                 // Panel Controls stays permanently fixed directly below Global Controls / Seed

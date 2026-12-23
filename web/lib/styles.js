@@ -316,7 +316,70 @@ export function injectStylesOnce() {
         .ss2-info-pill.ok { border-color: #16a34a; background: #0f291a; color: #86efac; font-weight: 600; }
         .ss2-info-pill.warn { border-color: #d97706; background: #2d1f0a; color: #fcd34d; font-weight: 600; }
 
-        /* Simple DAW Preview mixer */
+        /* Simple DAW Preview transport + mixer */
+        .ss2-daw-preview-row {
+            display: flex;
+            flex-wrap: wrap;
+            align-items: center;
+            gap: 4px 6px;
+            width: 100%;
+        }
+        .ss2-daw-mixer-row {
+            display: flex;
+            flex-wrap: wrap;
+            align-items: center;
+            gap: 4px 12px;
+            width: 100%;
+            padding-top: 4px;
+            margin-top: 2px;
+            border-top: 1px solid #2a3040;
+        }
+        .ss2-daw-seek-wrap {
+            display: flex;
+            align-items: center;
+            gap: 4px;
+            flex: 1 1 220px;
+            min-width: 150px;
+        }
+        .ss2-daw-time {
+            font-size: 10px;
+            color: #cbd5e1;
+            font-variant-numeric: tabular-nums;
+            white-space: nowrap;
+        }
+        .ss2-daw-seek {
+            -webkit-appearance: none;
+            appearance: none;
+            flex: 1 1 auto;
+            min-width: 70px;
+            height: 8px;
+            margin: 0;
+            border-radius: 999px;
+            background: #2a3346;
+            outline: none;
+            cursor: pointer;
+        }
+        .ss2-daw-seek::-webkit-slider-thumb {
+            -webkit-appearance: none;
+            appearance: none;
+            width: 14px;
+            height: 14px;
+            border-radius: 50%;
+            background: #4ade80;
+            border: 2px solid #1b202c;
+            box-shadow: 0 0 0 1px #4ade80;
+            cursor: pointer;
+        }
+        .ss2-daw-seek::-moz-range-thumb {
+            width: 12px;
+            height: 12px;
+            border-radius: 50%;
+            background: #4ade80;
+            border: 2px solid #1b202c;
+            box-shadow: 0 0 0 1px #4ade80;
+            cursor: pointer;
+        }
+        .ss2-daw-seek:disabled { opacity: 0.45; cursor: default; }
         .ss2-mix-ch { display: inline-flex; align-items: center; gap: 3px; color: #cbd5e1; }
         .ss2-mix-ch input[type="range"] { width: 46px; accent-color: #38bdf8; cursor: pointer; }
         .ss2-mute-btn {
@@ -672,7 +735,7 @@ export function injectStylesOnce() {
             min-width: 0;
         }
 
-        /* Global Seed for Remix %s row */
+        /* Global Seed for Remix % row */
         .ss2-seed-row { align-items: center; }
         .ss2-seed-lbl {
             color: #fde047;
@@ -790,7 +853,7 @@ export function injectStylesOnce() {
             transition: transform 0.1s ease, box-shadow 0.1s ease;
         }
         .ss2-clip.selected-clip { border-color: #38bdf8; background: #1d2638; }
-        .ss2-clip.active-play { box-shadow: 0 0 0 2px #facc15; }
+        .ss2-clip.active-play { box-shadow: 0 0 0 2px #4ade80; }
         .ss2-clip.drag-over { box-shadow: 0 0 0 2px #38bdf8; }
         .ss2-clip-top { display: flex; align-items: center; justify-content: space-between; gap: 4px; }
         .ss2-clip-check { cursor: pointer; accent-color: #38bdf8; margin: 0; }

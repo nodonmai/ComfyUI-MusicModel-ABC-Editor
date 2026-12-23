@@ -172,16 +172,25 @@ export class MiniABCSynth {
     constructor() {
         this.ctx = null;
         this.isPlaying = false;
+        this.isPaused = false;
         this.timers = [];
         this.nodes = [];
         this.instrument = "piano";
         this._waveCache = {};
+        this.playback = null;
+        this._onSectionChange = null;
+        this._onDone = null;
+        this._duration = 0;
+        this._startOffset = 0;
+        this._startCtxTime = 0;
+        this._positionSec = 0;
         this.mixer = {
-            vocal: { vol: 0.8, muted: false },
+            master: { vol: 1.0, muted: false },
             ins: { vol: 0.7, muted: false },
             chords: { vol: 0.45, muted: false },
+            vocal: { vol: 0.8, muted: false },
         };
-        this.gainNodes = { vocal: null, ins: null, chords: null };
+        this.gainNodes = { master: null, ins: null, chords: null, vocal: null };
     }
 
     setInstrument(id) {
@@ -203,10 +212,15 @@ export class MiniABCSynth {
         if (!AudioCtx) return false;
         if (!this.ctx) this.ctx = new AudioCtx();
         if (this.ctx.state === "suspended") this.ctx.resume();
-        for (const ch of ["vocal", "ins", "chords"]) {
+        if (!this.gainNodes.master) {
+            const mg = this.ctx.createGain();
+            mg.connect(this.ctx.destination);
+            this.gainNodes.master = mg;
+        }
+        for (const ch of ["ins", "chords", "vocal"]) {
             if (!this.gainNodes[ch]) {
                 const gn = this.ctx.createGain();
-                gn.connect(this.ctx.destination);
+                gn.connect(this.gainNodes.master);
                 this.gainNodes[ch] = gn;
             }
         }
@@ -217,16 +231,29 @@ export class MiniABCSynth {
     applyMixerGains() {
         if (!this.ctx) return;
         const now = this.ctx.currentTime;
+        const masterVol = this.mixer.master?.muted ? 0 : (this.mixer.master?.vol ?? 1);
         const vGain = this.mixer.vocal.muted ? 0 : this.mixer.vocal.vol;
         const iGain = this.mixer.ins.muted ? 0 : this.mixer.ins.vol;
         const cGain = this.mixer.chords.muted ? 0 : this.mixer.chords.vol;
+        this.gainNodes.master?.gain.setTargetAtTime(masterVol, now, 0.015);
         this.gainNodes.vocal?.gain.setTargetAtTime(vGain, now, 0.015);
         this.gainNodes.ins?.gain.setTargetAtTime(iGain, now, 0.015);
         this.gainNodes.chords?.gain.setTargetAtTime(cGain, now, 0.015);
     }
 
-    stop(onStop) {
-        this.isPlaying = false;
+    get duration() {
+        return Math.max(0, Number(this._duration || this.playback?.duration_sec || 0));
+    }
+
+    getCurrentTime() {
+        if (this.isPlaying && this.ctx) {
+            const elapsed = Math.max(0, this.ctx.currentTime - this._startCtxTime);
+            return Math.max(0, Math.min(this.duration, this._startOffset + elapsed));
+        }
+        return Math.max(0, Math.min(this.duration || Number(this.playback?.duration_sec || 0), Number(this._positionSec) || 0));
+    }
+
+    _clearScheduled() {
         for (const t of this.timers) clearTimeout(t);
         this.timers = [];
         for (const n of this.nodes) {
@@ -234,21 +261,80 @@ export class MiniABCSynth {
             try { n.disconnect(); } catch (_) {}
         }
         this.nodes = [];
+    }
+
+    stop(onStop) {
+        this._clearScheduled();
+        this.isPlaying = false;
+        this.isPaused = false;
+        this._positionSec = 0;
+        this._startOffset = 0;
         if (onStop) onStop();
     }
 
-    play(playback, onSectionChange, onDone) {
-        this.stop();
+    pause() {
+        if (!this.isPlaying) return false;
+        const pos = this.getCurrentTime();
+        this._clearScheduled();
+        this._positionSec = pos;
+        this.isPlaying = false;
+        this.isPaused = true;
+        return true;
+    }
+
+    resume() {
+        if (!this.isPaused || !this.playback) return false;
+        this._scheduleFrom(this._positionSec);
+        return true;
+    }
+
+    seek(sec) {
+        const dur = Math.max(0, Number(this._duration || this.playback?.duration_sec || 0));
+        const pos = Math.max(0, Math.min(dur, Number(sec) || 0));
+        this._positionSec = pos;
+        if (this.isPlaying) this._scheduleFrom(pos);
+    }
+
+    play(playback, onSectionChange, onDone, startAtSec = 0) {
+        this._clearScheduled();
+        this.playback = playback || null;
+        this._onSectionChange = typeof onSectionChange === "function" ? onSectionChange : null;
+        this._onDone = typeof onDone === "function" ? onDone : null;
+        this._duration = Math.max(0, Number(playback?.duration_sec) || 0);
+        this.isPlaying = false;
+        this.isPaused = false;
+        this._positionSec = 0;
+        this._startOffset = 0;
+
         const hasPlayableEvents = Boolean(playback && (playback.notes?.length || playback.chords?.length));
         const hasTimelineDuration = Boolean(playback && Number(playback.duration_sec) > 0);
         if (!playback || (!hasPlayableEvents && !hasTimelineDuration)) {
-            if (onDone) onDone();
+            if (this._onDone) this._onDone();
+            return false;
+        }
+        let start = Math.max(0, Number(startAtSec) || 0);
+        if (start >= this._duration - 1e-4) start = 0;
+        this._positionSec = start;
+        this._scheduleFrom(start);
+        return true;
+    }
+
+    _scheduleFrom(offsetSec) {
+        this._clearScheduled();
+        if (!this.playback || !this._ensureContextAndBuses()) {
+            this.isPlaying = false;
             return;
         }
-        if (!this._ensureContextAndBuses()) return;
-
+        const playback = this.playback;
+        const duration = Math.max(0, Number(this._duration || playback.duration_sec) || 0);
+        this._startOffset = Math.max(0, Math.min(duration, Number(offsetSec) || 0));
+        this._positionSec = this._startOffset;
         this.isPlaying = true;
-        const t0 = this.ctx.currentTime + 0.05;
+        this.isPaused = false;
+
+        const t0 = this.ctx.currentTime + 0.04;
+        this._startCtxTime = t0;
+        const offset = this._startOffset;
         const midiToFreq = (m) => 440 * Math.pow(2, (m - 69) / 12);
         const instrumentId = PREVIEW_INSTRUMENT_PATCHES[this.instrument] ? this.instrument : "piano";
         const patch = PREVIEW_INSTRUMENT_PATCHES[instrumentId];
@@ -312,31 +398,46 @@ export class MiniABCSynth {
 
         for (const [s, d, midi, vIdx] of (playback.notes || [])) {
             if (d <= 0) continue;
+            const endS = s + d;
+            if (endS <= offset + 1e-4) continue;
+            const relStart = Math.max(0, s - offset);
+            const relDur = Math.max(0.04, endS - offset - relStart);
             if (vIdx === 0) {
-                scheduleNote(s, d, midiToFreq(midi), 0.16, this.gainNodes.vocal);
+                scheduleNote(relStart, relDur, midiToFreq(midi), 0.16, this.gainNodes.vocal);
             } else {
-                scheduleNote(s, d, midiToFreq(midi), 0.14, this.gainNodes.ins);
+                scheduleNote(relStart, relDur, midiToFreq(midi), 0.14, this.gainNodes.ins);
             }
         }
         for (const [s, d, rootPc, ivs] of (playback.chords || [])) {
             if (d <= 0) continue;
+            const endS = s + d;
+            if (endS <= offset + 1e-4) continue;
+            const relStart = Math.max(0, s - offset);
+            const relDur = Math.max(0.04, endS - offset - relStart);
             for (const iv of ivs) {
                 const midi = 48 + ((rootPc + iv) % 12);
-                scheduleNote(s, d, midiToFreq(midi), 0.07, this.gainNodes.chords, true);
+                scheduleNote(relStart, relDur, midiToFreq(midi), 0.07, this.gainNodes.chords, true);
             }
         }
 
         for (const sp of (playback.section_spans || [])) {
+            const spStart = Number(sp.start_s) || 0;
+            const spEnd = Number(sp.end_s) || 0;
+            if (spEnd <= offset + 1e-4) continue;
+            const delayMs = Math.max(0, (Math.max(0, spStart - offset)) * 1000);
             const tid = setTimeout(() => {
-                if (this.isPlaying && onSectionChange) onSectionChange(sp.index);
-            }, sp.start_s * 1000);
+                if (this.isPlaying && this._onSectionChange) this._onSectionChange(sp.index);
+            }, delayMs);
             this.timers.push(tid);
         }
 
-        const totalMs = Math.max(200, ((playback.duration_sec || 1) + 0.15) * 1000);
+        const remainingSec = Math.max(0, duration - offset);
         const endTimer = setTimeout(() => {
-            this.stop(onDone);
-        }, totalMs);
+            if (!this.isPlaying) return;
+            const cb = this._onDone;
+            this.stop();
+            if (cb) cb();
+        }, Math.max(200, (remainingSec + 0.15) * 1000));
         this.timers.push(endTimer);
     }
 }

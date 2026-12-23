@@ -84,7 +84,7 @@ def export_sections_to_midi_bytes(sections: Sequence[Section], bpm: int, title: 
 
     vocal_events.append((0, 0, b"\xFF\x03\x0C" + b"Vocal Melody"))
     vocal_events.append((0, 2, bytes([0xC0, 52])))
-    ins_events.append((0, 0, b"\xFF\x03\x0A" + b"Ins Melody"))
+    ins_events.append((0, 0, b"\xFF\x03\x0C" + b"Inst. Melody"))
     ins_events.append((0, 2, bytes([0xC1, 4])))
     chord_events.append((0, 0, b"\xFF\x03\x06" + b"Chords"))
     chord_events.append((0, 2, bytes([0xC2, 48])))
@@ -164,9 +164,9 @@ def export_sections_to_midi_bytes(sections: Sequence[Section], bpm: int, title: 
 
     tracks = [
         _midi_track_chunk(meta_events),
-        _midi_track_chunk(vocal_events),
         _midi_track_chunk(ins_events),
         _midi_track_chunk(chord_events),
+        _midi_track_chunk(vocal_events),
     ]
     header = b"MThd" + struct.pack(">IHHH", 6, 1, len(tracks), ppq)
     return header + b"".join(tracks)

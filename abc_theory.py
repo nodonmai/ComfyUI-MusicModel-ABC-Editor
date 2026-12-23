@@ -885,7 +885,7 @@ def serialize_score(
             f"L:1/{unit_denom}\n"
             f"Q:1/4={bpm or 120}\n"
             f'V: Vocal clef=treble name="Vocal Melody" snm="Vocal"\n'
-            f'V: Ins clef=treble name="Ins Melody" snm="Inst."\n'
+            f'V: Ins clef=treble name="Inst. Melody" snm="Inst."\n'
             f"K:C\n"
             f"% intro\n"
             f"V: Vocal\nZ|\n"
@@ -904,7 +904,7 @@ def serialize_score(
         f"L:1/{unit_denom}",
         f"Q:1/4={init_bpm}",
         'V: Vocal clef=treble name="Vocal Melody" snm="Vocal"',
-        'V: Ins clef=treble name="Ins Melody" snm="Inst."',
+        'V: Ins clef=treble name="Inst. Melody" snm="Inst."',
         f"K:{init_key}",
     ]
 
