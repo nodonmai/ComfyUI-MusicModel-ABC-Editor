@@ -36,7 +36,7 @@ Gemini Hydrogen for most of the initial development and most of the code and fun
 
 Gemini Helium for additional tweaks.
 
-Deepseek V4.1 Flash 1214 for more tweaks and UI polishing.
+Deepseek V4.1 Flash 1214 for more tweaks and UI polishing, and code since switching to it.
 
 SheetSage2 team for ABC notation nodes.
 
