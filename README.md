@@ -1,4 +1,4 @@
-# ComfyUI-MusicModel-ABC-Editor
+# ComfyUI Music Model ABC Remixer+Editor+Maker
 ABC Remixer meant for music models that use ABC notation.
 
 <img src="media/node_example.png" alt="Node example">
