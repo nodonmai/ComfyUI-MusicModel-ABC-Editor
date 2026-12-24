@@ -1,12 +1,12 @@
 # ComfyUI Music Model ABC Remixer+Editor+Maker
-ABC Remixer meant for music models that use ABC notation.
+ABC Remixer, Editor and Maker, meant for music models that use ABC notation from SheetSage2.
 
 <img src="media/node_example.png" alt="Node example">
 
 # Install
 Clone into your ComfyUI Custom Nodes folder:
 
-```git clone https://github.com/nodonmai/ComfyUI-MusicModel-ABC-Editor```
+```git clone https://github.com/nodonmai/ComfyUI-MusicModel-ABC-REM```
 
 Then restart ComfyUI if it was already running, or just launch it normally.
 
