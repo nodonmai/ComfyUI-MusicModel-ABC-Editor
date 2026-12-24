@@ -29,7 +29,7 @@ I'm not a programmer, I vibecoded all of this. Adding pull requests is objective
 
 Node is provided as is.
 
-# Credits
+# Credits & Thanks
 Gemini Hydrogen for most of the initial development and most of the code and functions.
 
 Gemini Helium for additional tweaks.
@@ -37,6 +37,8 @@ Gemini Helium for additional tweaks.
 Deepseek V4.1 Flash 1214 for more tweaks and UI polishing.
 
 SheetSage2 team for ABC notation nodes.
+
+YuE2 and ACE teams for their models.
 
 ComfyUI for native implementation of SheetSage2.
 
