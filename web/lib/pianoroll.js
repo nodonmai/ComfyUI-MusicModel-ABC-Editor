@@ -1,7 +1,13 @@
 import { api } from "../../../scripts/api.js";
 import { openChordPickerModal, openUserPresetsModal } from "./chord_picker.js";
 import { buildPresetOptions } from "./synth.js";
-import { copyClipLlmPrompt, openClipAbcExportDialog, openClipAbcImportDialog } from "./clip_abc_dialog.js";
+import {
+    copyClipLlmPrompt,
+    exportClipMidiToFile,
+    openClipAbcExportDialog,
+    openClipAbcImportDialog,
+    pickMidiFileForClip,
+} from "./clip_abc_dialog.js";
 import {
     addOrReplaceChordAtOffset,
     applyChordPolicyToTargetBar,
@@ -224,6 +230,7 @@ function injectPianoRollStyles() {
         .ss2-pr-group-sel { --grp-color: #a78bfa; }
         .ss2-pr-group-xclip { --grp-color: #34d399; }
         .ss2-pr-group-abc { --grp-color: #60a5fa; }
+        .ss2-pr-group-end { --grp-color: #f87171; }
         .ss2-pr-group-view { --grp-color: #2dd4bf; }
         .ss2-pr-xclip-lbl {
             font-size: 11px;
@@ -343,7 +350,7 @@ function injectPianoRollStyles() {
             top: 0;
             bottom: 0;
             border-right: 1px solid #334155;
-            padding: 3px 6px;
+            padding: 2px 3px;
             display: flex;
             flex-direction: column;
             justify-content: space-between;
@@ -353,22 +360,54 @@ function injectPianoRollStyles() {
             display: flex;
             align-items: center;
             justify-content: space-between;
-            gap: 4px;
+            gap: 2px;
             min-width: 0;
+            flex-wrap: nowrap;
         }
-        .ss2-pr-endhere-btn {
-            background: #272d3d;
-            color: #fca5a5;
-            border: 1px solid #7f1d1d;
-            border-radius: 3px;
-            padding: 0 4px;
-            font-size: 9px;
+        .ss2-pr-bar-title {
+            flex: 1 1 auto;
+            min-width: 0;
+            text-align: center;
+            color: #94a3b8;
+            white-space: nowrap;
+            overflow: hidden;
+            text-overflow: ellipsis;
+        }
+        .ss2-pr-bar-actions {
+            display: flex;
+            align-items: center;
+            gap: 1px;
+            flex-shrink: 0;
+        }
+        .ss2-pr-bar-act {
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            min-width: 0;
+            padding: 0 2px;
             line-height: 15px;
+            font-size: 9px;
+            font-weight: 700;
+            border-radius: 3px;
+            border: 1px solid #475569;
+            background: #272d3d;
+            color: #e2e8f0;
             cursor: pointer;
             white-space: nowrap;
             flex-shrink: 0;
         }
-        .ss2-pr-endhere-btn:hover { background: #7f1d1d; border-color: #ef4444; color: #fff; }
+        .ss2-pr-bar-act:hover:not(:disabled) { filter: brightness(1.18); }
+        .ss2-pr-bar-act:disabled { opacity: 0.28; cursor: default; }
+        .ss2-pr-bar-act.blank { background: #1e1b4b; border-color: #6366f1; color: #c7d2fe; }
+        .ss2-pr-bar-act.blank:hover:not(:disabled) { background: #312e81; border-color: #818cf8; }
+        .ss2-pr-bar-act.split { background: #331d0d; border-color: #ea580c; color: #fed7aa; }
+        .ss2-pr-bar-act.split:hover:not(:disabled) { background: #4a280f; border-color: #fb923c; }
+        .ss2-pr-bar-act.trim { background: #2b1215; border-color: #b91c1c; color: #fecaca; }
+        .ss2-pr-bar-act.trim:hover:not(:disabled) { background: #4c1d24; border-color: #f87171; }
+        .ss2-pr-btn.ending-extend { background: #0f2f2b; border-color: #0d9488; color: #99f6e4; }
+        .ss2-pr-btn.ending-extend:hover { background: #134e4a; border-color: #2dd4bf; }
+        .ss2-pr-btn.empty-roll { background: #312e81; border-color: #818cf8; color: #e0e7ff; font-weight: 600; }
+        .ss2-pr-btn.empty-roll:hover { background: #3730a3; border-color: #a5b4fc; color: #fff; }
         .ss2-pr-bar-chords {
             display: flex;
             align-items: center;
@@ -472,6 +511,7 @@ export function openPianoRollModal({
     createBlankDawClip = null,
     saveDawClipBarsById = null,
     onCreateClip = null,
+    onSplitClip = null,
     onUserPresetsChanged,
     onSave,
     onRevert,
@@ -970,6 +1010,12 @@ export function openPianoRollModal({
     const historyGroup = document.createElement("div");
     historyGroup.className = "ss2-pr-history";
     row1.appendChild(historyGroup);
+    const emptyRollBtn = document.createElement("button");
+    emptyRollBtn.type = "button";
+    emptyRollBtn.className = "ss2-pr-btn empty-roll";
+    emptyRollBtn.textContent = "📄 Empty Roll";
+    emptyRollBtn.title = "Open an empty draft with this clip's bar layout/meters/key/tempo (both voices & chords removed)";
+    historyGroup.appendChild(emptyRollBtn);
     const undoBtn = mkBtn("↩ Undo", historyGroup);
     undoBtn.title = "Undo (Ctrl+Z)";
     const redoBtn = mkBtn("↪ Redo", historyGroup);
@@ -1068,9 +1114,27 @@ export function openPianoRollModal({
     const expAbcBtn = mkBtn("💾 Export ABC", abcGroup);
     expAbcBtn.title = "Export the open roll including unsaved edits as ABC, copy notation, or save a file";
     expAbcBtn.onclick = () => openPrAbcExport();
+    const impMidiBtn = mkBtn("📂 Import MIDI", abcGroup);
+    impMidiBtn.title = "Import a MIDI file into this clip: choose tracks/lanes, convert to SheetSage2-compatible ABC, then use clip import modes and preview";
+    impMidiBtn.onclick = () => importMidiIntoClip();
+    const expMidiBtn = mkBtn("💾 Export MIDI", abcGroup);
+    expMidiBtn.title = "Download this clip's current bars (including unsaved edits) as a multi-track .mid file";
+    expMidiBtn.onclick = () => exportMidiClip();
     const copyPromptBtn = mkBtn("📋 Copy LLM Prompt", abcGroup);
     copyPromptBtn.title = "Copy this clip's ABC notation with key, tempo, meter, bar count and writing rules for an LLM";
     copyPromptBtn.onclick = () => copyPrLlmPrompt();
+
+    const endGroup = mkGroup("End:", "ss2-pr-group-end", row2);
+    const trimEndBtn = mkBtn("✂ Trim Empty End", endGroup);
+    trimEndBtn.title = "Remove empty trailing bars after the last whole bar containing any note or chord";
+    const extendEndingBtn = mkBtn("🏁 Extend to Ending", endGroup, "ending-extend");
+    extendEndingBtn.title = "Ensure the clip finishes with 2 empty trailing bars (appends only the missing empty bars) to help avoid abrupt endings";
+
+    // Row 2 order: Note operations -> ABC -> End -> Cross Clip
+    opsGroup.style.order = "1";
+    abcGroup.style.order = "2";
+    endGroup.style.order = "3";
+    xclipGroup.style.order = "4";
 
     modal.appendChild(controlsEl);
 
@@ -1157,6 +1221,62 @@ export function openPianoRollModal({
             currentClipId,
             onStatus: (kind, msg) => { if (msg) updateSelStatus(msg); },
         });
+    };
+
+    const importMidiIntoClip = () => {
+        if (isPlaying) pausePlayback();
+        const inp = document.createElement("input");
+        inp.type = "file";
+        inp.accept = ".mid,.midi,audio/midi,audio/x-midi";
+        inp.onchange = async () => {
+            const file = inp.files?.[0];
+            if (!file) return;
+            try {
+                updateSelStatus(`📥 Reading MIDI ${file.name}...`);
+                const res = await pickMidiFileForClip(file);
+                if (!res) {
+                    updateSelStatus("MIDI import cancelled.");
+                    return;
+                }
+                openClipAbcImportDialog({
+                    clipLabel,
+                    bars,
+                    bpm,
+                    key: activeKey,
+                    playheadQ: getCurrentPlayheadQ(),
+                    hasUnsavedChanges: () => JSON.stringify(bars) !== baselineBarsJson,
+                    onApply: applyImportedClipBars,
+                    onStatus: (kind, msg) => { if (msg) updateSelStatus(msg); },
+                    initialText: res.abcText,
+                    dialogTitle: `📂 Import MIDI → Clip — ${res.filename}`,
+                    dialogHint: "MIDI converted to SheetSage2-compatible ABC — choose clip import modes, track protection and preview before applying.",
+                });
+            } catch (err) {
+                updateSelStatus("⚠ MIDI import failed: " + (err?.message || err));
+                alert("MIDI import failed: " + (err?.message || err));
+            }
+        };
+        inp.click();
+    };
+
+    const exportMidiClip = async () => {
+        if (!bars.length) {
+            updateSelStatus("No bars to export as MIDI");
+            return;
+        }
+        try {
+            updateSelStatus("💾 Exporting clip MIDI...");
+            const filename = await exportClipMidiToFile({
+                bars: JSON.parse(JSON.stringify(bars)),
+                bpm,
+                key: activeKey,
+                title: clipLabel || "clip",
+            });
+            updateSelStatus(`💾 Exported clip MIDI — ${filename} (${bars.length} bars)`);
+        } catch (err) {
+            updateSelStatus("⚠ MIDI export failed: " + (err?.message || err));
+            alert("MIDI export failed: " + (err?.message || err));
+        }
     };
 
     const copyPrLlmPrompt = async () => {
@@ -1975,13 +2095,6 @@ export function openPianoRollModal({
     clearChordsBtn.title = "Remove every chord event from this clip (notes, selected notes, bar count and timing stay)";
     harmBar.appendChild(clearChordsBtn);
 
-    const trimEndBtn = document.createElement("button");
-    trimEndBtn.type = "button";
-    trimEndBtn.className = "ss2-pr-btn";
-    trimEndBtn.textContent = "✂ Trim Empty End";
-    trimEndBtn.title = "Remove empty trailing bars after the last whole bar containing any note or chord";
-    harmBar.appendChild(trimEndBtn);
-
     const getChordCount = () => bars.reduce((n, b) => n + (b.chords?.length || 0), 0);
     const getLastContentBarIdx = () => {
         let last = -1;
@@ -1989,6 +2102,15 @@ export function openPianoRollModal({
             if ((b.vocal_notes?.length || 0) + (b.ins_notes?.length || 0) + (b.chords?.length || 0) > 0) last = i;
         });
         return last;
+    };
+    const getTrailingEmptyBarCount = () => {
+        let cnt = 0;
+        for (let i = bars.length - 1; i >= 0; i--) {
+            const b = bars[i];
+            if ((b.vocal_notes?.length || 0) + (b.ins_notes?.length || 0) + (b.chords?.length || 0) > 0) break;
+            cnt++;
+        }
+        return cnt;
     };
 
     updateHarmonyButtons = () => {
@@ -2002,6 +2124,7 @@ export function openPianoRollModal({
         clearChordsBtn.textContent = chordCount ? `🧹 Clear All Chords (${chordCount})` : "🧹 Clear All Chords";
         const last = getLastContentBarIdx();
         trimEndBtn.disabled = last < 0 || last >= bars.length - 1;
+        extendEndingBtn.disabled = bars.length === 0 || getTrailingEmptyBarCount() >= 2;
     };
 
     const copyChordProgression = () => {
@@ -2070,28 +2193,156 @@ export function openPianoRollModal({
         drawGrid();
     };
 
-    const trimClipToBar = (keepLastIdx, isEndHere = false) => {
-        const oldLen = bars.length;
-        if (keepLastIdx < 0 || keepLastIdx >= oldLen - 1) return false;
-        pushUndo();
-        if (isPlaying || isPaused) stopPlayback();
-        bars = bars.slice(0, keepLastIdx + 1);
+    const barHasMusic = (b) => ((b.vocal_notes?.length || 0) + (b.ins_notes?.length || 0) + (b.chords?.length || 0)) > 0;
+
+    const cleanupSelectionForBars = () => {
         for (const n of [...selectedNotes]) {
             if (!bars.some((b) => b.vocal_notes?.includes(n) || b.ins_notes?.includes(n))) selectedNotes.delete(n);
         }
-        sliceHoverX = null;
+    };
+
+    const refreshAfterBarStructureChange = (statusMsg) => {
         const { totalQ } = computeBarStarts();
-        if (playheadQ > totalQ) playheadQ = totalQ;
-        const removed = oldLen - bars.length;
+        playheadQ = Math.max(0, Math.min(totalQ, playheadQ));
+        sliceHoverX = null;
         refreshTitle();
         resizeCanvases();
         rebuildRuler();
         updateTransportUI();
         updateHarmonyButtons();
-        updateSelStatus(isEndHere
-            ? `✂ Ended clip at Bar ${keepLastIdx + 1} — removed ${removed} bar${removed === 1 ? "" : "s"}`
-            : `✂ Trimmed ${removed} empty trailing bar${removed === 1 ? "" : "s"} — now ${bars.length} bar${bars.length === 1 ? "" : "s"}`);
+        updateSelStatus(statusMsg);
         drawGrid();
+    };
+
+    const insertBlankBarAt = (barIdx, side) => {
+        if (barIdx < 0 || barIdx >= bars.length) return;
+        const tpl = bars[barIdx];
+        const newBar = {
+            meter_num: tpl.meter_num || 4,
+            meter_den: tpl.meter_den || 4,
+            key: tpl.key || activeKey || "C",
+            bpm: tpl.bpm || bpm,
+            chords: [],
+            vocal_notes: [],
+            ins_notes: [],
+        };
+        pushUndo();
+        if (isPlaying || isPaused) stopPlayback();
+        const insertIdx = side === "left" ? barIdx : barIdx + 1;
+        bars.splice(insertIdx, 0, newBar);
+        refreshAfterBarStructureChange(`➕ Added blank Bar to the ${side === "left" ? "left" : "right"} of Bar ${barIdx + 1} — now ${bars.length} bars`);
+    };
+
+    const trimBarsToSide = (barIdx, side) => {
+        if (barIdx < 0 || barIdx >= bars.length) return;
+        let keptBars;
+        let removedBars;
+        if (side === "left") {
+            if (barIdx <= 0) return;
+            removedBars = bars.slice(0, barIdx);
+            keptBars = bars.slice(barIdx);
+        } else {
+            if (barIdx >= bars.length - 1) return;
+            removedBars = bars.slice(barIdx + 1);
+            keptBars = bars.slice(0, barIdx + 1);
+        }
+        if (removedBars.some(barHasMusic)) {
+            const rangeText = side === "left"
+                ? `Bars 1–${barIdx}`
+                : `Bars ${barIdx + 2}–${bars.length}`;
+            const ok = confirm(
+                `Trim bars to the ${side === "left" ? "left" : "right"} of Bar ${barIdx + 1}?\n\n` +
+                `This removes ${rangeText}, which contain notes or chords. Undo is available.`
+            );
+            if (!ok) return;
+        }
+        const removedQ = side === "left" ? removedBars.reduce((sum, b) => sum + barLenQ(b), 0) : 0;
+        pushUndo();
+        if (isPlaying || isPaused) stopPlayback();
+        bars = keptBars;
+        cleanupSelectionForBars();
+        if (side === "left") playheadQ = Math.max(0, playheadQ - removedQ);
+        refreshAfterBarStructureChange(
+            `🗑 Trimmed ${removedBars.length} bar${removedBars.length === 1 ? "" : "s"} to the ${side === "left" ? "left" : "right"} of Bar ${barIdx + 1} — now ${bars.length} bars`
+        );
+    };
+
+    const extendToEnding = () => {
+        if (!bars.length) return;
+        const trailingEmpty = getTrailingEmptyBarCount();
+        const missing = Math.max(0, 2 - trailingEmpty);
+        if (missing === 0) {
+            updateSelStatus("Clip already ends with 2 empty bars — no extension needed");
+            return;
+        }
+        pushUndo();
+        if (isPlaying || isPaused) stopPlayback();
+        const lastBar = bars[bars.length - 1];
+        for (let i = 0; i < missing; i++) {
+            bars.push({
+                meter_num: lastBar.meter_num || 4,
+                meter_den: lastBar.meter_den || 4,
+                key: lastBar.key || activeKey || "C",
+                bpm: lastBar.bpm || bpm,
+                chords: [],
+                vocal_notes: [],
+                ins_notes: [],
+            });
+        }
+        refreshAfterBarStructureChange(
+            `🏁 Extended clip with ${missing} empty ending bar${missing === 1 ? "" : "s"} — now ends with 2 empty bars (${bars.length} bars total)`
+        );
+    };
+
+    const splitClipAtBarEdge = async (barIdx, side) => {
+        if (barIdx < 0 || barIdx >= bars.length) return;
+        if (isDraft) {
+            updateSelStatus("Split is unavailable in a draft — apply or create the clip first");
+            return;
+        }
+        if (typeof onSplitClip !== "function") {
+            updateSelStatus("Split is unavailable in this context");
+            return;
+        }
+        let currentBars;
+        let otherBars;
+        let placeOther;
+        if (side === "right") {
+            if (barIdx >= bars.length - 1) return;
+            currentBars = bars.slice(0, barIdx + 1);
+            otherBars = bars.slice(barIdx + 1);
+            placeOther = "after";
+        } else {
+            if (barIdx <= 0) return;
+            currentBars = bars.slice(barIdx);
+            otherBars = bars.slice(0, barIdx);
+            placeOther = "before";
+        }
+        if (!otherBars.length || !currentBars.length) return;
+        try {
+            if (isPlaying || isPaused) stopPlayback();
+            await onSplitClip({
+                currentBars: JSON.parse(JSON.stringify(currentBars)),
+                otherBars: JSON.parse(JSON.stringify(otherBars)),
+                placeOther,
+            });
+            closeModal();
+        } catch (err) {
+            updateSelStatus("⚠ Split failed: " + (err?.message || err));
+        }
+    };
+
+    const trimClipToBar = (keepLastIdx) => {
+        const oldLen = bars.length;
+        if (keepLastIdx < 0 || keepLastIdx >= oldLen - 1) return false;
+        pushUndo();
+        if (isPlaying || isPaused) stopPlayback();
+        bars = bars.slice(0, keepLastIdx + 1);
+        cleanupSelectionForBars();
+        const removed = oldLen - bars.length;
+        refreshAfterBarStructureChange(
+            `✂ Trimmed ${removed} empty trailing bar${removed === 1 ? "" : "s"} — now ${bars.length} bar${bars.length === 1 ? "" : "s"}`
+        );
         return true;
     };
 
@@ -2105,42 +2356,14 @@ export function openPianoRollModal({
             updateSelStatus("Nothing to trim — the last bar already contains notes or chords");
             return;
         }
-        trimClipToBar(last, false);
-    };
-
-    const endClipHereAtBar = (barIdx) => {
-        if (barIdx < 0 || barIdx >= bars.length - 1) return;
-        const removedBars = bars.slice(barIdx + 1);
-        const removesMusic = removedBars.some((b) => (b.vocal_notes?.length || 0) + (b.ins_notes?.length || 0) + (b.chords?.length || 0) > 0);
-        if (removesMusic) {
-            const ok = confirm(`End clip here at Bar ${barIdx + 1}?\n\nThis removes Bars ${barIdx + 2}–${bars.length}, which contain notes or chords. Undo is available.`);
-            if (!ok) return;
-        }
-        trimClipToBar(barIdx, true);
+        trimClipToBar(last);
     };
 
     copyChordsBtn.onclick = () => copyChordProgression();
     pasteChordsBtn.onclick = () => pasteChordProgression();
     clearChordsBtn.onclick = () => clearAllChords();
     trimEndBtn.onclick = () => trimEmptyEnd();
-
-    const managePresetsBtn = document.createElement("button");
-    managePresetsBtn.className = "ss2-pr-btn";
-    managePresetsBtn.textContent = "💾 Save / Backup Presets";
-    managePresetsBtn.title = "Save this section's chords as a reusable preset, or export/import a .json backup file";
-    managePresetsBtn.onclick = () => {
-        const curChords = bars.map((b) => b.chords?.[0]?.symbol || "").filter(Boolean);
-        openUserPresetsModal({
-            currentChords: curChords,
-            userPresets,
-            onPresetsChanged: (updated) => {
-                userPresets = updated || {};
-                refreshPresetDropdown();
-                if (onUserPresetsChanged) onUserPresetsChanged(userPresets);
-            },
-        });
-    };
-    harmBar.appendChild(managePresetsBtn);
+    extendEndingBtn.onclick = () => extendToEnding();
 
     modal.appendChild(harmBar);
 
@@ -2235,23 +2458,38 @@ export function openPianoRollModal({
 
             const bTop = document.createElement("div");
             bTop.className = "ss2-pr-bar-top";
-            const bTitle = document.createElement("span");
-            bTitle.style.color = "#94a3b8";
-            bTitle.textContent = `Bar ${bIdx + 1}`;
-            bTop.appendChild(bTitle);
-            if (bIdx < bars.length - 1) {
-                const endBtn = document.createElement("button");
-                endBtn.type = "button";
-                endBtn.className = "ss2-pr-endhere-btn";
-                endBtn.textContent = bW < 120 ? "✂" : "✂ End here";
-                endBtn.title = `End clip here — keep Bars 1–${bIdx + 1} and remove Bars ${bIdx + 2}–${bars.length} (asks to confirm if music would be removed)`;
-                endBtn.onclick = (e) => {
+            const makeBarAct = (kind, side, symbol, title, disabled, onClick) => {
+                const btn = document.createElement("button");
+                btn.type = "button";
+                btn.className = `ss2-pr-bar-act ${kind}`;
+                btn.textContent = symbol;
+                btn.title = title;
+                btn.disabled = Boolean(disabled);
+                btn.onclick = (e) => {
                     e.preventDefault();
                     e.stopPropagation();
-                    endClipHereAtBar(bIdx);
+                    if (!btn.disabled) onClick();
                 };
-                bTop.appendChild(endBtn);
-            }
+                return btn;
+            };
+            const leftActs = document.createElement("div");
+            leftActs.className = "ss2-pr-bar-actions";
+            leftActs.append(
+                makeBarAct("trim", "left", "🗑←", `Trim bars to the left of Bar ${bIdx + 1} — keep Bar ${bIdx + 1} to end (asks before removing music)`, bIdx === 0, () => trimBarsToSide(bIdx, "left")),
+                makeBarAct("split", "left", "✂←", `Split clip before Bar ${bIdx + 1} — left part becomes a new clip before this clip (applies current edits)`, bIdx === 0 || isDraft || typeof onSplitClip !== "function", () => splitClipAtBarEdge(bIdx, "left")),
+                makeBarAct("blank", "left", "➕←", `Add a blank bar to the left of Bar ${bIdx + 1}`, false, () => insertBlankBarAt(bIdx, "left"))
+            );
+            const rightActs = document.createElement("div");
+            rightActs.className = "ss2-pr-bar-actions";
+            rightActs.append(
+                makeBarAct("blank", "right", "➕→", `Add a blank bar to the right of Bar ${bIdx + 1}`, false, () => insertBlankBarAt(bIdx, "right")),
+                makeBarAct("split", "right", "✂→", `Split clip after Bar ${bIdx + 1} — right part becomes a new clip after this clip (applies current edits)`, bIdx === bars.length - 1 || isDraft || typeof onSplitClip !== "function", () => splitClipAtBarEdge(bIdx, "right")),
+                makeBarAct("trim", "right", "🗑→", `Trim bars to the right of Bar ${bIdx + 1} — keep Bars 1–${bIdx + 1} (asks before removing music)`, bIdx === bars.length - 1, () => trimBarsToSide(bIdx, "right"))
+            );
+            const bTitle = document.createElement("span");
+            bTitle.className = "ss2-pr-bar-title";
+            bTitle.textContent = `Bar ${bIdx + 1}`;
+            bTop.append(leftActs, bTitle, rightActs);
             bEl.appendChild(bTop);
 
             const chordWrap = document.createElement("div");
@@ -2940,6 +3178,24 @@ export function openPianoRollModal({
     const rightFoot = document.createElement("div");
     rightFoot.style.cssText = "display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin-left:auto;";
 
+    const managePresetsBtn = document.createElement("button");
+    managePresetsBtn.className = "ss2-pr-btn";
+    managePresetsBtn.textContent = "💾 Save / Backup Presets";
+    managePresetsBtn.title = "Save this section's chords as a reusable preset, or export/import a .json backup file";
+    managePresetsBtn.onclick = () => {
+        const curChords = bars.map((b) => b.chords?.[0]?.symbol || "").filter(Boolean);
+        openUserPresetsModal({
+            currentChords: curChords,
+            userPresets,
+            onPresetsChanged: (updated) => {
+                userPresets = updated || {};
+                refreshPresetDropdown();
+                if (onUserPresetsChanged) onUserPresetsChanged(userPresets);
+            },
+        });
+    };
+    rightFoot.appendChild(managePresetsBtn);
+
     // View group: Horizontal Zoom, Vertical Zoom, Grid
     const viewGroup = mkGroup("View:", "ss2-pr-group-view", rightFoot);
 
@@ -3005,12 +3261,6 @@ export function openPianoRollModal({
         drawGrid();
     };
     viewGroup.appendChild(gridSel);
-
-    const emptyRollBtn = document.createElement("button");
-    emptyRollBtn.type = "button";
-    emptyRollBtn.className = "ss2-pr-btn";
-    emptyRollBtn.textContent = "＋ Empty Roll";
-    rightFoot.appendChild(emptyRollBtn);
 
     const cancelBtn = document.createElement("button");
     cancelBtn.className = "ss2-pr-btn";

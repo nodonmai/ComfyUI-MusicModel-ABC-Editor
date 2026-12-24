@@ -208,6 +208,48 @@ function injectClipAbcDialogStyles() {
         .cabc-mono-note { color: #94a3b8; font-size: 10px; line-height: 1.35; }
         .cabc-footer .ss2-btn { cursor: pointer; }
         .cabc-footer .ss2-btn:disabled { opacity: 0.45; cursor: default; }
+        .cabc-midi-list {
+            display: flex;
+            flex-direction: column;
+            gap: 3px;
+            max-height: 230px;
+            overflow-y: auto;
+            padding: 4px;
+            background: #0b0e14;
+            border: 1px solid #2c3448;
+            border-radius: 5px;
+        }
+        .cabc-midi-row {
+            display: grid;
+            grid-template-columns: 18px minmax(100px, 1fr) minmax(145px, 1.25fr) 115px;
+            gap: 6px;
+            align-items: center;
+            padding: 3px 4px;
+            border-radius: 4px;
+            font-size: 11px;
+        }
+        .cabc-midi-row:hover { background: #1b2130; }
+        .cabc-midi-name { color: #f1f5f9; font-weight: 600; overflow-wrap: anywhere; }
+        .cabc-midi-meta { color: #94a3b8; font-size: 10px; line-height: 1.25; overflow-wrap: anywhere; }
+        .cabc-midi-row select {
+            width: 100%;
+            font-size: 10px;
+            padding: 1px 3px;
+            background: #0d0f14;
+            color: #f1f5f9;
+            border: 1px solid #33394b;
+            border-radius: 4px;
+        }
+        .cabc-radio-opt {
+            display: flex;
+            align-items: flex-start;
+            gap: 5px;
+            font-size: 11px;
+            color: #cbd5e1;
+            cursor: pointer;
+            line-height: 1.35;
+        }
+        .cabc-radio-opt strong { color: #e2e8f0; }
     `;
     document.head.appendChild(st);
 }
@@ -520,10 +562,13 @@ export function openClipAbcImportDialog({
     hasUnsavedChanges = null,
     onApply = null,
     onStatus = null,
+    initialText = "",
+    dialogTitle = "",
+    dialogHint = "",
 }) {
     const shell = createDialogShell(
-        `📂 Import ABC — % ${clipLabel || "clip"}`,
-        "Paste SheetSage2-compatible ABC or open an .abc/.txt file. Use Check ABC before previewing or importing."
+        dialogTitle || `📂 Import ABC — % ${clipLabel || "clip"}`,
+        dialogHint || "Paste SheetSage2-compatible ABC or open an .abc/.txt file. Use Check ABC before previewing or importing."
     );
     const baseBars = JSON.parse(JSON.stringify(bars || []));
     const activeKey = normalizeKeyName(key || "C");
@@ -969,8 +1014,291 @@ export function openClipAbcImportDialog({
 
     updateModeUI();
     updateButtons();
-    setStatus(statusEl, "info", "Paste/open ABC or type it above, then click Check ABC.");
+    if (initialText && String(initialText).trim()) {
+        ta.value = String(initialText);
+        setStatus(statusEl, "info", "Converted MIDI to ABC — checking...");
+        runCheck();
+    } else {
+        setStatus(statusEl, "info", "Paste/open ABC or type it above, then click Check ABC.");
+    }
     ta.focus();
+}
+
+function midiNoteLabel(m) {
+    const names = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"];
+    const n = Number(m);
+    if (!Number.isFinite(n)) return "?";
+    return `${names[((n % 12) + 12) % 12]}${Math.floor(n / 12) - 1}`;
+}
+
+export function openMidiTrackPickerDialog({ filename = "MIDI", inspect = {} }) {
+    injectClipAbcDialogStyles();
+    return new Promise((resolve) => {
+        const info = inspect || {};
+        const displayTitle = info.title || info.fallback_title || String(filename).replace(/\.(mid|midi)$/i, "");
+        const shell = createDialogShell(
+            `📂 Import MIDI — ${filename}`,
+            `${displayTitle} · ${info.bars || "?"} bars · ${info.meter || "4/4"} · Key ${info.key || "?"} · ${info.bpm || "?"} BPM · ${info.track_count || (info.tracks?.length || 0)} track(s)`
+        );
+        const statusEl = document.createElement("div");
+        statusEl.className = "cabc-status";
+        const setStatus = (kind, text) => {
+            statusEl.className = `cabc-status ${kind || ""}`.trim();
+            statusEl.textContent = text || "";
+        };
+
+        const tracksSec = document.createElement("div");
+        tracksSec.className = "cabc-section";
+        const tracksTtl = document.createElement("div");
+        tracksTtl.className = "cabc-section-title";
+        tracksTtl.textContent = "Tracks — choose tracks and assign lanes";
+        const list = document.createElement("div");
+        list.className = "cabc-midi-list";
+        const rows = [];
+        const usedRoles = new Set();
+        for (const tr of (info.tracks || [])) {
+            const row = document.createElement("div");
+            row.className = "cabc-midi-row";
+            const chk = document.createElement("input");
+            chk.type = "checkbox";
+            const nameEl = document.createElement("div");
+            nameEl.className = "cabc-midi-name";
+            nameEl.textContent = tr.name || `Track ${Number(tr.idx) + 1}`;
+            nameEl.title = tr.role_reason || "";
+            const metaEl = document.createElement("div");
+            metaEl.className = "cabc-midi-meta";
+            const chStr = (tr.channels || []).length ? tr.channels.map((c) => Number(c) + 1).join(",") : "—";
+            const metaParts = [
+                `${tr.note_count || 0} notes`,
+                tr.percussion_note_count ? `🥁 ${tr.percussion_note_count} perc` : null,
+                `ch ${chStr}`,
+            ];
+            if (tr.note_count && tr.pitch_min != null && tr.pitch_max != null) {
+                metaParts.push(`range ${midiNoteLabel(tr.pitch_min)}–${midiNoteLabel(tr.pitch_max)}`);
+                metaParts.push(`poly ~${tr.avg_polyphony ?? "?"}`);
+            }
+            metaEl.textContent = metaParts.filter(Boolean).join(" · ");
+            const roleSel = document.createElement("select");
+            for (const [val, lbl] of [["ignore", "Ignore"], ["ins", "Instrumental"], ["chords", "Chords"], ["vocal", "Vocal"]]) {
+                const o = document.createElement("option");
+                o.value = val;
+                o.textContent = lbl;
+                roleSel.appendChild(o);
+            }
+            const hasNotes = Number(tr.note_count) > 0;
+            let initRole = tr.suggested_role || (hasNotes ? "ins" : "ignore");
+            if (!hasNotes) initRole = "ignore";
+            const checked = hasNotes && initRole !== "ignore" && !usedRoles.has(initRole);
+            if (checked) usedRoles.add(initRole);
+            chk.checked = checked;
+            chk.disabled = !hasNotes;
+            roleSel.value = initRole;
+            roleSel.title = tr.role_reason || "";
+            row.title = tr.role_reason || "";
+            const rowObj = { idx: Number(tr.idx), track: tr, chk, roleSel, row };
+            chk.onchange = () => {
+                if (chk.checked && roleSel.value === "ignore" && hasNotes) {
+                    const sug = tr.suggested_role && tr.suggested_role !== "ignore" ? tr.suggested_role : "ins";
+                    roleSel.value = sug;
+                }
+                updateStatus();
+            };
+            roleSel.onchange = () => updateStatus();
+            row.append(chk, nameEl, metaEl, roleSel);
+            list.appendChild(row);
+            rows.push(rowObj);
+        }
+        tracksSec.append(tracksTtl, list);
+        shell.body.appendChild(tracksSec);
+
+        const optsSec = document.createElement("div");
+        optsSec.className = "cabc-section";
+        const optsTtl = document.createElement("div");
+        optsTtl.className = "cabc-section-title";
+        optsTtl.textContent = "MIDI conversion options";
+        optsSec.appendChild(optsTtl);
+        const modeName = `cabc-midi-mode-${Date.now()}_${Math.random().toString(36).slice(2, 5)}`;
+        const mkMode = (value, titleText, descText, checked) => {
+            const lbl = document.createElement("label");
+            lbl.className = "cabc-radio-opt";
+            const input = document.createElement("input");
+            input.type = "radio"; input.name = modeName; input.value = value; input.checked = checked;
+            const txt = document.createElement("span");
+            const strong = document.createElement("strong");
+            strong.textContent = titleText;
+            txt.append(strong, document.createTextNode(" — " + descText));
+            lbl.append(input, txt);
+            optsSec.appendChild(lbl);
+            return input;
+        };
+        const preserveRadio = mkMode("separate", "Preserve separation (recommended)", "one selected track per Instrumental / Chords / Vocal lane.", true);
+        const mergeRadio = mkMode("merge", "Merge selected tracks into Instrumental", "combine selected tracks into one Instrumental melody line (intentional blend).", false);
+        const inferLbl = document.createElement("label");
+        inferLbl.className = "cabc-check";
+        const inferChk = document.createElement("input");
+        inferChk.type = "checkbox";
+        inferChk.checked = true;
+        const inferTxt = document.createElement("span");
+        inferTxt.textContent = "Infer chord symbols from selected notes when no Chords track is assigned";
+        inferLbl.append(inferChk, inferTxt);
+        optsSec.appendChild(inferLbl);
+        shell.body.appendChild(optsSec);
+
+        const note = document.createElement("div");
+        note.className = "cabc-mono-note";
+        note.textContent = "After converting, the clip import dialog opens with Check ABC, import modes, track protection, preview and Match clip key for this clip.";
+        shell.body.appendChild(note);
+        shell.body.appendChild(statusEl);
+
+        const footer = shell.footer;
+        const cancelBtn = document.createElement("button");
+        cancelBtn.type = "button"; cancelBtn.className = "ss2-btn"; cancelBtn.textContent = "Cancel";
+        const importBtn = document.createElement("button");
+        importBtn.type = "button"; importBtn.className = "ss2-btn primary"; importBtn.textContent = "✓ Import MIDI";
+        importBtn.title = "Convert selected MIDI tracks to ABC and continue to clip import options";
+        footer.append(cancelBtn, importBtn);
+
+        const getMode = () => (mergeRadio.checked ? "merge" : "separate");
+        const ROLE_LABELS = { ins: "Instrumental", chords: "Chords", vocal: "Vocal" };
+        const updateStatus = () => {
+            const mode = getMode();
+            for (const r of rows) {
+                const hasNotes = Number(r.track.note_count) > 0;
+                r.roleSel.disabled = !r.chk.checked || mode === "merge" || !hasNotes;
+            }
+            const selected = rows.filter((r) => r.chk.checked);
+            if (!selected.length) {
+                setStatus("error", "Select at least one track to import.");
+                importBtn.disabled = true;
+                return;
+            }
+            if (mode === "merge") {
+                setStatus("ok", `Will merge ${selected.length} selected track${selected.length === 1 ? "" : "s"} into Instrumental${inferChk.checked ? " and infer chord symbols." : " (no chord symbols)."}`);
+                importBtn.disabled = false;
+                return;
+            }
+            const assigned = selected.filter((r) => r.roleSel.value !== "ignore");
+            if (!assigned.length) {
+                setStatus("error", "Selected track(s) have role Ignore — choose Instrumental / Chords / Vocal or uncheck them.");
+                importBtn.disabled = true;
+                return;
+            }
+            const counts = {};
+            for (const r of assigned) counts[r.roleSel.value] = (counts[r.roleSel.value] || 0) + 1;
+            const dups = Object.entries(counts).filter(([, n]) => n > 1).map(([k]) => ROLE_LABELS[k] || k);
+            if (dups.length) {
+                setStatus("error", `Preserve separation allows one track per lane — duplicate lane${dups.length === 1 ? "" : "s"}: ${dups.join(", ")}. Change roles, uncheck duplicates, or switch to Merge mode.`);
+                importBtn.disabled = true;
+                return;
+            }
+            const laneDesc = assigned.map((r) => `${ROLE_LABELS[r.roleSel.value]} ← ${r.track.name || `Track ${r.idx + 1}`}`).join(" · ");
+            const chordNote = counts.chords ? "Chord symbols will come from the Chords track." : (inferChk.checked ? "Chord symbols will be inferred from selected notes." : "No chord symbols.");
+            setStatus("ok", `Will convert: ${laneDesc}. ${chordNote}`);
+            importBtn.disabled = false;
+        };
+        for (const radio of [preserveRadio, mergeRadio]) radio.onchange = updateStatus;
+        inferChk.onchange = updateStatus;
+        updateStatus();
+
+        let settled = false;
+        const finish = (value) => {
+            if (settled) return;
+            settled = true;
+            document.removeEventListener("keydown", onKey, true);
+            shell.overlay.remove();
+            resolve(value);
+        };
+        const onKey = (e) => {
+            if (e.key === "Escape") {
+                e.preventDefault();
+                e.stopPropagation();
+                finish(null);
+            }
+        };
+        document.addEventListener("keydown", onKey, true);
+        shell.overlay.onclick = (e) => { if (e.target === shell.overlay) finish(null); };
+        cancelBtn.onclick = () => finish(null);
+        importBtn.onclick = () => {
+            if (importBtn.disabled) return;
+            const mode = getMode();
+            const selected = rows.filter((r) => r.chk.checked);
+            const tracksPayload = mode === "merge"
+                ? selected.map((r) => ({ idx: r.idx, role: "ins" }))
+                : selected.filter((r) => r.roleSel.value !== "ignore").map((r) => ({ idx: r.idx, role: r.roleSel.value }));
+            if (!tracksPayload.length) return;
+            finish({
+                merge_mode: mode,
+                infer_chords: Boolean(inferChk.checked),
+                single_section: true,
+                tracks: tracksPayload,
+            });
+        };
+    });
+}
+
+export async function pickMidiFileForClip(file) {
+    const bytes = new Uint8Array(await file.arrayBuffer());
+    let bin = "";
+    const chunkSize = 0x8000;
+    for (let i = 0; i < bytes.length; i += chunkSize) {
+        bin += String.fromCharCode.apply(null, bytes.subarray(i, i + chunkSize));
+    }
+    const midiB64 = btoa(bin);
+    const inspResp = await api.fetchApi("/sheetsage2_abc_editor/inspect_midi", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ midi_b64: midiB64, filename: file.name }),
+    });
+    let inspect = {};
+    try { inspect = await inspResp.json(); } catch (_) {}
+    if (!inspResp.ok || !Array.isArray(inspect?.tracks)) {
+        throw new Error(inspect?.error || "Could not inspect MIDI file.");
+    }
+    const options = await openMidiTrackPickerDialog({ filename: file.name, inspect });
+    if (!options) return null;
+    const impResp = await api.fetchApi("/sheetsage2_abc_editor/import_midi", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ midi_b64: midiB64, filename: file.name, options }),
+    });
+    let data = {};
+    try { data = await impResp.json(); } catch (_) {}
+    if (!impResp.ok || !data?.abc_text) {
+        throw new Error(data?.error || "Could not import MIDI file.");
+    }
+    return {
+        abcText: data.abc_text,
+        filename: file.name,
+        title: data.title,
+        bpm: data.bpm,
+        key: data.key,
+        bars: data.bars,
+    };
+}
+
+export async function exportClipMidiToFile({ bars = [], bpm = 120, key = "C", title = "clip" }) {
+    const resp = await api.fetchApi("/sheetsage2_abc_editor/export_clip_midi", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ bars, bpm, key, title }),
+    });
+    if (!resp.ok) {
+        let data = {};
+        try { data = await resp.json(); } catch (_) {}
+        throw new Error(data?.error || "MIDI export failed.");
+    }
+    const blob = await resp.blob();
+    const safeBase = sanitizeFilenameBase(title || "clip", "clip");
+    const filename = `${safeBase}.mid`;
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    return filename;
 }
 
 export function openClipAbcExportDialog({

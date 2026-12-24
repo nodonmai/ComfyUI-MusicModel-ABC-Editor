@@ -7,7 +7,8 @@ import {
     renderParamsPanel,
 } from "./params_panel.js";
 import {
-    ALL_KEYS,
+    EXTRA_KEY_LABELS,
+    KEY_SIGNATURE_GROUPS,
     ENDING_OPTIONS,
     PREVIEW_INSTRUMENTS,
     buildPresetOptions,
@@ -746,14 +747,46 @@ export function buildSection(secId, idxInOrder, ctx) {
 
         const keyGrp = document.createElement("div");
         keyGrp.className = "ss2-length-group";
-        const keyTitle = "Target musical key (K:Em, K:C#m, K:D...). Changing this transposes chords & melodies.";
-        const keySel = mkRowSelect(
-            ALL_KEYS.map((k) => [k, k === "keep" ? "Keep Original" : k]),
-            h.key || "keep",
-            (v) => pushParam(() => { h.key = v; }),
-            keyTitle,
-            "width:auto;min-width:96px;max-width:140px;font-size:10px;"
-        );
+        const keyTitle = "Target musical key (K:) — grouped by Major/Minor and Sharp/Flat; changing this transposes chords & melodies.";
+        const curKey = String(h.key || "keep");
+        const keySel = document.createElement("select");
+        keySel.className = "ss2-select";
+        keySel.style.cssText = "width:auto;min-width:155px;max-width:215px;font-size:10px;";
+        keySel.title = keyTitle;
+        const seenKeyValues = new Set();
+        const addKeyOption = (value, label, { header = false, color = null, selected = false, disabled = false } = {}) => {
+            const o = document.createElement("option");
+            o.value = value;
+            o.textContent = label;
+            if (header) {
+                o.disabled = true;
+                o.style.color = color || "#fde047";
+                o.style.backgroundColor = "#1f2536";
+                o.style.fontWeight = "700";
+            } else {
+                o.style.backgroundColor = "#111318";
+                if (color) o.style.color = color;
+                if (selected) o.selected = true;
+            }
+            if (disabled) o.disabled = true;
+            keySel.appendChild(o);
+            return o;
+        };
+        addKeyOption("keep", "Keep Original", { selected: curKey === "keep" });
+        for (const grp of KEY_SIGNATURE_GROUPS) {
+            addKeyOption(`__hdr_${grp.label}`, `──── ${grp.label} ────`, { header: true, color: grp.color });
+            for (const [val, lbl] of grp.items) {
+                addKeyOption(val, lbl, { selected: val === curKey });
+                seenKeyValues.add(val);
+            }
+        }
+        if (curKey !== "keep" && !seenKeyValues.has(curKey)) {
+            addKeyOption("__hdr_legacy", "──── Saved / Legacy Key ────", { header: true, color: "#fca5a5" });
+            const legacyLabel = EXTRA_KEY_LABELS[curKey] || `${curKey} (saved)`;
+            addKeyOption(curKey, legacyLabel, { selected: true, color: "#fca5a5" });
+        }
+        keySel.value = curKey;
+        keySel.onchange = () => pushParam(() => { h.key = keySel.value; });
         keyGrp.append(mkFieldLabel("🔑 Key Signature (K):", "#fde047", keyTitle), keySel);
         pitchRow.appendChild(keyGrp);
 

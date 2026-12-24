@@ -1995,6 +1995,36 @@ if HAS_COMFY_SERVER:
             headers={"Content-Disposition": f'attachment; filename="{safe_name}.mid"'},
         )
 
+    @PromptServer.instance.routes.post("/sheetsage2_abc_editor/export_clip_midi")
+    async def export_clip_midi_editor(request: web.Request) -> web.Response:
+        try:
+            body = await request.json()
+        except Exception as exc:
+            return web.json_response({"error": f"Invalid JSON: {exc}"}, status=400)
+        try:
+            bars_raw = body.get("bars") or []
+            if not isinstance(bars_raw, list) or not bars_raw:
+                return web.json_response({"error": "No clip bars received for MIDI export."}, status=400)
+            bpm = max(20, min(360, int(body.get("bpm") or 120)))
+            key = str(body.get("key") or "C")
+            title = str(body.get("title") or "clip").strip() or "clip"
+            measures = json_bars_to_measures(bars_raw, fallback_key=key, fallback_bpm=bpm)
+            if not measures:
+                return web.json_response({"error": "Clip bars could not be converted to MIDI measures."}, status=400)
+            midi_bytes = export_sections_to_midi_bytes(
+                [Section(label=title, measures=measures)],
+                bpm=bpm,
+                title=title,
+            )
+            safe_name = title.replace('"', "").replace(" ", "_") or "clip"
+            return web.Response(
+                body=midi_bytes,
+                content_type="audio/midi",
+                headers={"Content-Disposition": f'attachment; filename="{safe_name}.mid"'},
+            )
+        except Exception as exc:
+            return web.json_response({"error": f"Failed to export clip MIDI: {exc}"}, status=400)
+
     @PromptServer.instance.routes.post("/sheetsage2_abc_editor/inspect_midi")
     async def inspect_midi_editor(request: web.Request) -> web.Response:
         try:
@@ -2022,6 +2052,9 @@ if HAS_COMFY_SERVER:
             midi_bytes = base64.b64decode(midi_b64)
             options = body.get("options") if isinstance(body.get("options"), dict) else None
             score = midi_bytes_to_score(midi_bytes, title_fallback=filename, options=options)
+            if options and options.get("single_section") and score.sections:
+                all_measures = [m for sec in score.sections for m in sec.measures]
+                score.sections = [Section(label="clip", measures=all_measures)]
             abc_text = serialize_score(
                 score.sections,
                 tune_index=1,
@@ -2449,9 +2482,9 @@ class SheetSage2ABCEditor:
 
 
 NODE_CLASS_MAPPINGS = {
-    "SheetSage2ABCEditor": SheetSage2ABCEditor,
+    "MusicModel-ABC-REM": SheetSage2ABCEditor,
 }
 
 NODE_DISPLAY_NAME_MAPPINGS = {
-    "SheetSage2ABCEditor": "Music Model ABC Editor & Remixer",
+    "MusicModel-ABC-REM": "Music Model ABC Remixer+Editor+Maker",
 }

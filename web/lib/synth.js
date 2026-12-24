@@ -70,13 +70,74 @@ export function buildPresetOptions(userPresets = {}, noneLabel = "Chords: Origin
     return opts;
 }
 
+// Canonical key-signature choices: 12 unique major + 12 unique minor keys.
+// Enharmonic duplicates are removed (no F#/C# major, no D#m; Gb + Ebm kept).
+export const KEY_SIGNATURE_GROUPS = [
+    {
+        label: "♯ Major — Natural / Sharp",
+        color: "#fde047",
+        items: [
+            ["C", "C major (0)"],
+            ["G", "G major · 1♯"],
+            ["D", "D major · 2♯"],
+            ["A", "A major · 3♯"],
+            ["E", "E major · 4♯"],
+            ["B", "B major · 5♯"],
+        ],
+    },
+    {
+        label: "♭ Major — Flat",
+        color: "#fb923c",
+        items: [
+            ["F", "F major · 1♭"],
+            ["Bb", "Bb major · 2♭"],
+            ["Eb", "Eb major · 3♭"],
+            ["Ab", "Ab major · 4♭"],
+            ["Db", "Db major · 5♭"],
+            ["Gb", "Gb major · 6♭"],
+        ],
+    },
+    {
+        label: "♯ Minor — Natural / Sharp",
+        color: "#93c5fd",
+        items: [
+            ["Am", "A minor (0)"],
+            ["Em", "E minor · 1♯"],
+            ["Bm", "B minor · 2♯"],
+            ["F#m", "F# minor · 3♯"],
+            ["C#m", "C# minor · 4♯"],
+            ["G#m", "G# minor · 5♯"],
+        ],
+    },
+    {
+        label: "♭ Minor — Flat",
+        color: "#c4b5fd",
+        items: [
+            ["Dm", "D minor · 1♭"],
+            ["Gm", "G minor · 2♭"],
+            ["Cm", "C minor · 3♭"],
+            ["Fm", "F minor · 4♭"],
+            ["Bbm", "Bb minor · 5♭"],
+            ["Ebm", "Eb minor · 6♭"],
+        ],
+    },
+];
+
 export const ALL_KEYS = [
     "keep",
-    "C", "G", "D", "A", "E", "B", "F#", "C#",
-    "F", "Bb", "Eb", "Ab", "Db", "Gb",
-    "Am", "Em", "Bm", "F#m", "C#m", "G#m", "D#m",
-    "Dm", "Gm", "Cm", "Fm", "Bbm", "Ebm",
+    ...KEY_SIGNATURE_GROUPS.flatMap((group) => group.items.map(([value]) => value)),
 ];
+
+// Labels for legacy/saved keys that are no longer in the canonical list
+// (enharmonic duplicates and theoretical 7-accidental keys).
+export const EXTRA_KEY_LABELS = {
+    "F#": "F# major · 6♯ (enharmonic of Gb)",
+    "C#": "C# major · 7♯ (enharmonic of Db)",
+    "Cb": "Cb major · 7♭ (enharmonic of B)",
+    "D#m": "D# minor · 6♯ (enharmonic of Ebm)",
+    "A#m": "A# minor · 7♯ (enharmonic of Bbm)",
+    "Abm": "Ab minor · 7♭ (enharmonic of G#m)",
+};
 
 export function getSectionColor(label) {
     const k = (label || "").toLowerCase().trim();

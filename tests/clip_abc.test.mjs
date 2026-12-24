@@ -602,4 +602,40 @@ test("live parser: exported clip ABC is strict-compatible and unlabeled melody r
     assert.ok(!normData.abc_text.includes("%%MIDI"));
     assert.ok(!normData.abc_text.includes("!trill!"));
     assert.ok(!normData.abc_text.includes("w:"));
+
+    const baseUrl = COMFY_URL.replace(/\/$/, "");
+    const clipMidiResp = await fetch(`${baseUrl}/sheetsage2_abc_editor/export_clip_midi`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ bars: BASE_BARS, bpm: 120, key: "C", title: "verse" }),
+    });
+    assert.equal(clipMidiResp.ok, true);
+    const clipMidiBytes = Buffer.from(await clipMidiResp.arrayBuffer());
+    assert.equal(clipMidiBytes.subarray(0, 4).toString(), "MThd");
+    const midiB64 = clipMidiBytes.toString("base64");
+    const inspResp = await fetch(`${baseUrl}/sheetsage2_abc_editor/inspect_midi`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ midi_b64: midiB64, filename: "verse.mid" }),
+    });
+    assert.equal(inspResp.ok, true);
+    const inspData = await inspResp.json();
+    const importTracks = (inspData.tracks || [])
+        .filter((t) => t.note_count > 0 && t.suggested_role !== "ignore" && t.suggested_role !== "chords")
+        .slice(0, 1)
+        .map((t) => ({ idx: t.idx, role: t.suggested_role === "vocal" ? "vocal" : "ins" }));
+    if (importTracks.length) {
+        const midiImportResp = await fetch(`${baseUrl}/sheetsage2_abc_editor/import_midi`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+                midi_b64: midiB64,
+                filename: "verse.mid",
+                options: { merge_mode: "separate", infer_chords: true, single_section: true, tracks: importTracks },
+            }),
+        });
+        assert.equal(midiImportResp.ok, true);
+        const midiImportData = await midiImportResp.json();
+        assert.ok(midiImportData.abc_text && midiImportData.sections === 1);
+    }
 });

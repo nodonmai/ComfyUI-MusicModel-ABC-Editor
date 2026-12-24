@@ -227,9 +227,9 @@ function syncDynamicAppendInputs(node) {
 }
 
 app.registerExtension({
-    name: "SheetSage2.ABCEditor",
+    name: "MusicModelABCRem.Editor",
     async beforeRegisterNodeDef(nodeType, nodeData) {
-        if (nodeData.name !== "SheetSage2ABCEditor") return;
+        if (nodeData.name !== "MusicModel-ABC-REM") return;
         injectStylesOnce();
 
         const origCreated = nodeType.prototype.onNodeCreated;
@@ -908,6 +908,40 @@ app.registerExtension({
                 return { id: newClip.id, label: newClip.label };
             };
 
+            const splitDawClipWithBars = async (clipId, currentBars, otherBars, placeOther) => {
+                const idx = state.timeline.findIndex((c, i) => getClipLiveId(c, i) === clipId);
+                if (idx < 0) throw new Error("Clip not found in DAW Timeline.");
+                pushUndo();
+                const live = state.timeline[idx];
+                live.custom_bars = JSON.parse(JSON.stringify(currentBars || []));
+                live.remix_pct = 0;
+                live.mirror = false;
+                live.transpose = 0;
+                live.chord_preset = "none";
+                live.custom_chords = "";
+                live.selected = false;
+                live.sel_order = 0;
+                const newClip = {
+                    id: `clip_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+                    label: live.label || "section",
+                    selected: false,
+                    sel_order: 0,
+                    remix_pct: 0,
+                    mirror: false,
+                    transpose: 0,
+                    chord_preset: "none",
+                    custom_chords: "",
+                    custom_bars: JSON.parse(JSON.stringify(otherBars || [])),
+                };
+                if (live.is_blank) newClip.is_blank = true;
+                if (placeOther === "before") state.timeline.splice(idx, 0, newClip);
+                else state.timeline.splice(idx + 1, 0, newClip);
+                state.timeline_cleared = false;
+                syncWidget();
+                await runLivePreview();
+                return { id: newClip.id, label: newClip.label };
+            };
+
             const openClipPianoRoll = async (clip, idx) => {
                 if (!Object.values(cachedAbcInputs || {}).some((v) => v && v.trim()) && !clip.custom_bars?.length) {
                     alert("Please queue once (or import MIDI / use Display ABC from inputs) so notes for this clip are available.");
@@ -936,6 +970,7 @@ app.registerExtension({
                         createBlankDawClip: insertBlankClipWithBars,
                         saveDawClipBarsById,
                         onCreateClip: (newBars) => createDawClipAfterSource(currentClipId, newBars),
+                        onSplitClip: ({ currentBars, otherBars, placeOther }) => splitDawClipWithBars(currentClipId, currentBars, otherBars, placeOther),
                         onUserPresetsChanged: (updated) => { userPresets = updated || {}; render(); },
                         onSave: (editedBars) => {
                             pushUndo();
