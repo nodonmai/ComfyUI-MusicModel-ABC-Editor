@@ -1,5 +1,5 @@
 # ComfyUI Music Model ABC Remixer+Editor+Maker
-ABC Remixer, Editor and Maker, meant for music models that use ABC notation from SheetSage2.
+ABC Remixer, Editor and Maker, meant for music models that use ABC notation from SheetSage2 (such as YuE2 and ACE Flash).
 
 <img src="media/node_example.png" alt="Node example">
 
