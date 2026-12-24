@@ -20,10 +20,12 @@ https://huggingface.co/Comfy-Org/YuE2/blob/main/audio_encoders/sheetsage2_bf16.s
 Check the provided examples in the example_workflows folder.
 
 # Scope
-ABC remixing, randomize ABC, reorder ABC sections, extend songs by duplicating specific ABC sections or all of them, and also by appending more ABCs from other audio inputs.
+ABC Remixing first, Editing second, Making third (and last focus). This means randomizing ABC, reordering ABC sections, extending songs by duplicating specific ABC sections or all of them, and also by appending more ABCs from other audio inputs (and many more ABC related functions).
 
 # Limitations 
 ABC only, doesn't do anything else to the diffusion pipeline.
+
+Any focus beyond the stated (like turning it into a full music studio with WAV clip support for the DAW or Piano Roll sections and such) is beyond the extent of the project. There are already much better proper studio DAW nodes and dedicated programs for that too tbh.
 
 I'm not a programmer, I vibecoded all of this. Adding pull requests is objectively a security risk for everyone involved, so none enabled.
 
