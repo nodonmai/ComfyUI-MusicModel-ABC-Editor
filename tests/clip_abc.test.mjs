@@ -83,7 +83,7 @@ test("barsToAbc exports header, voices, chords and Selected notes only", () => {
     const abc = barsToAbc({ bars: BASE_BARS, clipLabel: "verse", bpm: 120, key: "C" });
     assert.match(abc, /^X:1\nT:verse\nM:4\/4\nL:1\/16\nQ:1\/4=120\n/);
     assert.match(abc, /V: Vocal clef=treble name="Vocal Melody" snm="Vocal"/);
-    assert.match(abc, /V: Ins clef=treble name="Inst. Melody" snm="Inst\."/);
+    assert.match(abc, /V: Ins clef=treble name="Ins Melody" snm="Inst\."/);
     assert.match(abc, /K:C/);
     assert.ok(abc.includes('"C"C4E4z8|"G"G8z8|'));
     assert.ok(abc.includes("C,2E,2z12|G,8z8|"));

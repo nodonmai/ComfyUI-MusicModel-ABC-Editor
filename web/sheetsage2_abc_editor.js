@@ -278,7 +278,7 @@ app.registerExtension({
                 outputsKeyW.hidden = true;
                 outputsKeyW.computeSize = () => [0, -4];
             }
-            const OUTPUT_SLOT_NAMES = ["abc", "duration", "duration_int", "inst_lyrics", "instrumental_abc", "chords_abc", "vocal_abc", "abc_passthrough"];
+            const OUTPUT_SLOT_NAMES = ["abc", "duration", "duration_int", "inst_lyrics", "instrumental_abc", "chords_abc", "vocal_abc", "abc_passthrough", "plan"];
             const isOutputSlotLinked = (slot) => {
                 if (!slot) return false;
                 if (Array.isArray(slot.links)) return slot.links.length > 0;
@@ -612,7 +612,7 @@ app.registerExtension({
                 // On node execution only connected outputs are computed; keep the
                 // last preview values for any omitted ABC/stems/lyrics/validation fields.
                 if (cachedPayload) {
-                    for (const k of ["output_abc", "inst_lyrics", "instrumental_abc", "chords_abc", "vocal_abc", "abc_passthrough"]) {
+                    for (const k of ["output_abc", "inst_lyrics", "instrumental_abc", "chords_abc", "vocal_abc", "abc_passthrough", "plan"]) {
                         if ((payload[k] === undefined || payload[k] === null) && cachedPayload[k] !== undefined) {
                             payload[k] = cachedPayload[k];
                         }

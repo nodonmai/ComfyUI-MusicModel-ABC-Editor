@@ -486,7 +486,7 @@ export function barsToAbc({
         `L:1/${unitDenom}`,
         `Q:1/4=${firstBpm}`,
         'V: Vocal clef=treble name="Vocal Melody" snm="Vocal"',
-        'V: Ins clef=treble name="Inst. Melody" snm="Inst."',
+        'V: Ins clef=treble name="Ins Melody" snm="Inst."',
         `K:${firstKey}`,
     ];
 

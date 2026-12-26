@@ -20,6 +20,7 @@ from .abc_theory import (
     analyze_abc_import,
     apply_ending_style,
     apply_voice_mode,
+    build_ace_flash_plan,
     build_clip_pianoroll_preview,
     build_song_bucket,
     build_synced_lyrics,
@@ -924,6 +925,7 @@ OUTPUT_SLOT_NAMES = (
     "chords_abc",
     "vocal_abc",
     "abc_passthrough",
+    "plan",
 )
 OUTPUT_SLOT_GROUP = {
     0: "main",
@@ -934,6 +936,7 @@ OUTPUT_SLOT_GROUP = {
     5: "chords",
     6: "vocal",
     7: "passthrough",
+    8: "main",
 }
 _ALL_OUTPUT_GROUPS = {"main", "instrumental", "chords", "vocal", "passthrough"}
 
@@ -951,7 +954,7 @@ def _normalize_requested_outputs(requested_outputs: Optional[Iterable[str]]) -> 
             return set(_ALL_OUTPUT_GROUPS)
         if s.isdigit():
             groups.add(OUTPUT_SLOT_GROUP.get(int(s), "main"))
-        elif s in ("main", "abc", "duration", "duration_int", "inst_lyrics", "regular"):
+        elif s in ("main", "abc", "duration", "duration_int", "inst_lyrics", "plan", "regular"):
             groups.add("main")
         elif s in ("instrumental", "instrumental_abc", "instrumental_only", "inst", "inst_only"):
             groups.add("instrumental")
@@ -974,7 +977,7 @@ def _parse_output_key_hint(raw_key: Any) -> Set[str]:
             continue
         if tok.isdigit():
             groups.add(OUTPUT_SLOT_GROUP.get(int(tok), "main"))
-        elif tok in ("abc", "duration", "duration_int", "inst_lyrics", "main"):
+        elif tok in ("abc", "duration", "duration_int", "inst_lyrics", "plan", "main"):
             groups.add("main")
         elif tok in ("instrumental_abc", "instrumental", "inst"):
             groups.add("instrumental")
@@ -1136,6 +1139,12 @@ def process_abc_arrangement(
             "vocal_abc": "" if want_vocal_stem else None,
             "lyrics_input_active": lyrics_input_active,
             "lyrics_input_sections": lyrics_input_sections,
+            "plan": build_ace_flash_plan(
+                bpm=_resolve_effective_bpm(header, 120),
+                meter="4/4",
+                key="C",
+                duration_sec=0.0,
+            ) if want_main else None,
             "stats": {
                 "total_bars": 0,
                 "duration_sec": 0.0,
@@ -1211,6 +1220,12 @@ def process_abc_arrangement(
             "vocal_abc": "" if want_vocal_stem else None,
             "lyrics_input_active": lyrics_input_active,
             "lyrics_input_sections": lyrics_input_sections,
+            "plan": build_ace_flash_plan(
+                bpm=eff_bpm_empty,
+                meter=f"{main_score.meter_num}/{main_score.meter_den}",
+                key=main_score.key,
+                duration_sec=0.0,
+            ) if want_main else None,
             "stats": {
                 "total_bars": 0,
                 "duration_sec": 0.0,
@@ -1618,6 +1633,13 @@ def process_abc_arrangement(
         stats["validation_ok"] = ok
         stats["validation_warnings"] = warnings
 
+    ace_plan = build_ace_flash_plan(
+        bpm=eff_bpm,
+        meter=stats["effective_meter"],
+        key=stats["effective_key"],
+        duration_sec=stats["duration_sec"],
+    ) if want_main else ""
+
     payload = {
         "sources": sources_ui,
         "sources_sig": sources_sig,
@@ -1631,6 +1653,7 @@ def process_abc_arrangement(
         "instrumental_abc": instrumental_abc if want_inst_stem else None,
         "chords_abc": chords_abc if want_chords_stem else None,
         "vocal_abc": vocal_abc if want_vocal_stem else None,
+        "plan": ace_plan if want_main else None,
         "lyrics_input_active": lyrics_input_active,
         "lyrics_input_sections": lyrics_input_sections,
         "stats": stats,
@@ -2300,7 +2323,7 @@ class SheetSage2ABCEditor:
             },
         }
 
-    RETURN_TYPES = ("STRING", "FLOAT", "INT", "STRING", "STRING", "STRING", "STRING", "STRING")
+    RETURN_TYPES = ("STRING", "FLOAT", "INT", "STRING", "STRING", "STRING", "STRING", "STRING", "STRING")
     RETURN_NAMES = (
         "abc",
         "duration",
@@ -2310,6 +2333,7 @@ class SheetSage2ABCEditor:
         "chords_abc",
         "vocal_abc",
         "abc_passthrough",
+        "plan",
     )
     FUNCTION = "execute"
     OUTPUT_NODE = True
@@ -2438,6 +2462,7 @@ class SheetSage2ABCEditor:
         out_chords_abc = str(payload.get("chords_abc") or "") if want_chords_stem else ""
         out_vocal_abc = str(payload.get("vocal_abc") or "") if want_vocal_stem else ""
         out_abc_passthrough = raw_audio_abc_main if want_passthrough else ""
+        out_plan = str(payload.get("plan") or "") if want_main else ""
         out_duration_f = float(payload["stats"]["duration_sec"]) if want_main else 0.0
         out_duration_i = int(math.ceil(out_duration_f)) if want_main else 0
 
@@ -2477,6 +2502,7 @@ class SheetSage2ABCEditor:
                 out_chords_abc,
                 out_vocal_abc,
                 out_abc_passthrough,
+                out_plan,
             ),
         }
 

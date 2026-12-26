@@ -885,7 +885,7 @@ def serialize_score(
             f"L:1/{unit_denom}\n"
             f"Q:1/4={bpm or 120}\n"
             f'V: Vocal clef=treble name="Vocal Melody" snm="Vocal"\n'
-            f'V: Ins clef=treble name="Inst. Melody" snm="Inst."\n'
+            f'V: Ins clef=treble name="Ins Melody" snm="Inst."\n'
             f"K:C\n"
             f"% intro\n"
             f"V: Vocal\nZ|\n"
@@ -904,7 +904,7 @@ def serialize_score(
         f"L:1/{unit_denom}",
         f"Q:1/4={init_bpm}",
         'V: Vocal clef=treble name="Vocal Melody" snm="Vocal"',
-        'V: Ins clef=treble name="Inst. Melody" snm="Inst."',
+        'V: Ins clef=treble name="Ins Melody" snm="Inst."',
         f"K:{init_key}",
     ]
 
@@ -1047,6 +1047,65 @@ def split_abc_into_sections(abc_text: str, labels: Sequence[str]) -> str:
         unit_denom=score.unit_denom,
         bpm=score.bpm,
     )
+
+
+def build_ace_flash_plan(
+    *,
+    bpm: int = 120,
+    meter: str = "4/4",
+    key: str = "C",
+    duration_sec: float = 0.0,
+    caption: str = "",
+    language: str = "",
+) -> str:
+    """Build a normalized ACE Music Flash plan YAML mapping for Generate Music.
+
+    Keys mirror what ComfyUI's ACE Music Flash encoder reads from a supplied
+    plan: caption, bpm, timesignature, keyscale, language and duration.
+    Caption and language stay blank unless supplied so Generate Music keeps its
+    own caption widget and lyrics-language logic; Generate Music also
+    overwrites duration from its own widget before use.
+    """
+    try:
+        bpm_i = int(round(float(bpm)))
+    except (TypeError, ValueError):
+        bpm_i = 120
+    if bpm_i <= 0:
+        bpm_i = 120
+    meter_txt = str(meter or "4/4").strip() or "4/4"
+    nk = normalize_key_name(str(key or "C"))
+    if nk.endswith("m"):
+        tonic, mode = nk[:-1], "minor"
+    else:
+        tonic, mode = nk, "major"
+    keyscale_txt = f"{tonic} {mode}"
+    try:
+        dur_f = float(duration_sec)
+        if not math.isfinite(dur_f) or dur_f <= 0:
+            dur_f = 0.0
+    except (TypeError, ValueError):
+        dur_f = 0.0
+    dur_txt = f"{dur_f:.3f}".rstrip("0").rstrip(".") or "0"
+
+    def quote(value: str) -> str:
+        s = (
+            str(value or "")
+            .replace("\r", " ")
+            .replace("\n", " ")
+            .replace("\\", "\\\\")
+            .replace('"', '\\"')
+        )
+        return f'"{s}"'
+
+    lines = [
+        f"caption: {quote(caption)}",
+        f"bpm: {bpm_i}",
+        f"timesignature: {quote(meter_txt)}",
+        f"keyscale: {quote(keyscale_txt)}",
+        f"language: {quote(language)}",
+        f"duration: {dur_txt}",
+    ]
+    return "\n".join(lines) + "\n"
 
 
 def choose_auto_unit_denom(sections: List[Section], fallback: int = 32) -> int:

@@ -139,15 +139,17 @@ function injectPianoRollStyles() {
             min-width: 0;
         }
         .ss2-pr-seek-wrap {
-            flex: 1 1 220px;
-            min-width: 140px;
+            flex: 1 1 160px;
+            min-width: 110px;
             display: flex;
             align-items: center;
+            gap: 4px;
         }
         .ss2-pr-seek {
             -webkit-appearance: none;
             appearance: none;
-            width: 100%;
+            flex: 1 1 auto;
+            min-width: 60px;
             height: 8px;
             margin: 0;
             border-radius: 999px;
@@ -179,14 +181,37 @@ function injectPianoRollStyles() {
             background: transparent;
             border: none;
         }
+        .ss2-pr-seek:hover:not(:disabled) { filter: brightness(1.08); }
+        .ss2-pr-seek:disabled { opacity: 0.45; cursor: default; }
         .ss2-pr-time {
             font-size: 11px;
             color: #cbd5e1;
             font-variant-numeric: tabular-nums;
-            min-width: 40px;
-            text-align: center;
             white-space: nowrap;
         }
+        .ss2-pr-transport .ss2-mix-ch {
+            display: inline-flex;
+            align-items: center;
+            gap: 3px;
+            color: #cbd5e1;
+            font-size: 11px;
+        }
+        .ss2-pr-transport .ss2-mix-ch input[type="range"] {
+            width: 46px;
+            accent-color: #38bdf8;
+            cursor: pointer;
+        }
+        .ss2-pr-transport .ss2-mute-btn {
+            background: #272c3a;
+            color: #cbd5e1;
+            border: 1px solid #3a4154;
+            border-radius: 3px;
+            padding: 1px 4px;
+            font-size: 9px;
+            font-weight: 700;
+            cursor: pointer;
+        }
+        .ss2-pr-transport .ss2-mute-btn.muted { background: #991b1b; border-color: #ef4444; color: #fee2e2; }
         .ss2-pr-barind {
             font-size: 11px;
             font-weight: 700;
@@ -269,6 +294,7 @@ function injectPianoRollStyles() {
             cursor: pointer;
             margin: 0;
         }
+        .ss2-pr-zoom-preset { max-width: 170px; }
         .ss2-pr-harmony {
             display: flex;
             flex-wrap: wrap;
@@ -364,8 +390,16 @@ function injectPianoRollStyles() {
             min-width: 0;
             flex-wrap: nowrap;
         }
-        .ss2-pr-bar-title {
+        .ss2-pr-bar-title-wrap {
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            gap: 2px;
             flex: 1 1 auto;
+            min-width: 0;
+        }
+        .ss2-pr-bar-title {
+            flex: 0 1 auto;
             min-width: 0;
             text-align: center;
             color: #94a3b8;
@@ -404,6 +438,8 @@ function injectPianoRollStyles() {
         .ss2-pr-bar-act.split:hover:not(:disabled) { background: #4a280f; border-color: #fb923c; }
         .ss2-pr-bar-act.trim { background: #2b1215; border-color: #b91c1c; color: #fecaca; }
         .ss2-pr-bar-act.trim:hover:not(:disabled) { background: #4c1d24; border-color: #f87171; }
+        .ss2-pr-bar-act.del { background: #450a0a; border-color: #dc2626; color: #fecaca; }
+        .ss2-pr-bar-act.del:hover:not(:disabled) { background: #7f1d1d; border-color: #f87171; color: #fff; }
         .ss2-pr-btn.ending-extend { background: #0f2f2b; border-color: #0d9488; color: #99f6e4; }
         .ss2-pr-btn.ending-extend:hover { background: #134e4a; border-color: #2dd4bf; }
         .ss2-pr-btn.empty-roll { background: #312e81; border-color: #818cf8; color: #e0e7ff; font-weight: 600; }
@@ -522,7 +558,8 @@ export function openPianoRollModal({
     const MAX_MIDI = 88;
     const KEY_W = 62;
     const NUM_ROWS = MAX_MIDI - MIN_MIDI + 1;
-    let rowH = 14;
+    const DEFAULT_ROW_H = 14;
+    let rowH = DEFAULT_ROW_H;
 
     let bars = JSON.parse(JSON.stringify(initialBars || []));
     let userPresets = { ...(initialUserPresets || {}) };
@@ -540,7 +577,8 @@ export function openPianoRollModal({
     let activeKey = initialKey || (bars[0]?.key) || "C";
     let editVoice = "vocal";
     let gridQ = 0.25;
-    let pxPerQ = 72;
+    const DEFAULT_PX_PER_Q = 72;
+    let pxPerQ = DEFAULT_PX_PER_Q;
     let toolMode = "draw";
     let hoveredBarIdx = 0;
     let sliceHoverX = null;
@@ -553,10 +591,38 @@ export function openPianoRollModal({
     const selectedNotes = new Set();
 
     let audioCtx = null;
+    const mixer = {
+        master: { vol: 1.0, muted: false },
+        ins: { vol: 0.7, muted: false },
+        chords: { vol: 0.45, muted: false },
+        vocal: { vol: 0.8, muted: false },
+    };
+    const mixNodes = { master: null, ins: null, chords: null, vocal: null };
+    const applyMixerGains = () => {
+        if (!audioCtx) return;
+        const now = audioCtx.currentTime;
+        const setGain = (key, val) => {
+            if (mixNodes[key]) mixNodes[key].gain.setTargetAtTime(val, now, 0.015);
+        };
+        setGain("master", mixer.master.muted ? 0 : mixer.master.vol);
+        for (const key of ["ins", "chords", "vocal"]) {
+            setGain(key, mixer[key].muted ? 0 : mixer[key].vol);
+        }
+    };
     const ensureAudio = () => {
         const AudioCtx = window.AudioContext || window.webkitAudioContext;
         if (!AudioCtx) return false;
-        if (!audioCtx) audioCtx = new AudioCtx();
+        if (!audioCtx) {
+            audioCtx = new AudioCtx();
+            mixNodes.master = audioCtx.createGain();
+            mixNodes.master.connect(audioCtx.destination);
+            for (const key of ["ins", "chords", "vocal"]) {
+                const gn = audioCtx.createGain();
+                gn.connect(mixNodes.master);
+                mixNodes[key] = gn;
+            }
+            applyMixerGains();
+        }
         if (audioCtx.state === "suspended") audioCtx.resume();
         return true;
     };
@@ -569,10 +635,10 @@ export function openPianoRollModal({
         osc.type = editVoice === "vocal" ? "triangle" : "sine";
         osc.frequency.setValueAtTime(440 * Math.pow(2, (midi - 69) / 12), t);
         g.gain.setValueAtTime(0.001, t);
-        g.gain.linearRampToValueAtTime(0.12, t + 0.01);
+        g.gain.linearRampToValueAtTime(0.15, t + 0.01);
         g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
         osc.connect(g);
-        g.connect(audioCtx.destination);
+        g.connect(mixNodes[editVoice] || mixNodes.master);
         osc.start(t);
         osc.stop(t + dur + 0.02);
     };
@@ -588,10 +654,10 @@ export function openPianoRollModal({
             osc.type = "triangle";
             osc.frequency.setValueAtTime(440 * Math.pow(2, (midi - 69) / 12), t);
             g.gain.setValueAtTime(0.001, t);
-            g.gain.linearRampToValueAtTime(0.06, t + 0.02);
+            g.gain.linearRampToValueAtTime(0.11, t + 0.02);
             g.gain.exponentialRampToValueAtTime(0.0001, t + 0.55);
             osc.connect(g);
-            g.connect(audioCtx.destination);
+            g.connect(mixNodes.chords || mixNodes.master);
             osc.start(t);
             osc.stop(t + 0.58);
         });
@@ -611,7 +677,6 @@ export function openPianoRollModal({
     let curTimeLbl = null;
     let totalTimeLbl = null;
     let barIndEl = null;
-    const mutes = { vocal: false, ins: false, chords: false };
 
     const barLenQ = (b) => ((b.meter_num || 4) * 4) / (b.meter_den || 4);
     const computeBarStarts = () => {
@@ -669,7 +734,7 @@ export function openPianoRollModal({
             seekInp.disabled = totalQ <= 0;
         }
         if (curTimeLbl) curTimeLbl.textContent = fmtTransportTime(safeQ * secPerQ);
-        if (totalTimeLbl) totalTimeLbl.textContent = fmtTransportTime(totalQ * secPerQ);
+        if (totalTimeLbl) totalTimeLbl.textContent = totalQ > 0 ? `/ ${fmtTransportTime(totalQ * secPerQ)}` : "/ 0:00.0";
         if (barIndEl) barIndEl.textContent = `Bar ${getBarNumberAtQ(safeQ)} / ${Math.max(1, bars.length)}`;
         if (playBtn) {
             if (isPlaying) {
@@ -755,7 +820,7 @@ export function openPianoRollModal({
         const secPerQ = 60 / Math.max(20, bpm);
         playStartCtxT = audioCtx.currentTime + 0.04;
 
-        const sched = (startS, durS, midi, type, peak) => {
+        const sched = (startS, durS, midi, type, peak, bus) => {
             const osc = audioCtx.createOscillator();
             const g = audioCtx.createGain();
             osc.type = type;
@@ -767,7 +832,7 @@ export function openPianoRollModal({
             g.gain.setValueAtTime(peak, playStartCtxT + startS + Math.max(atk, durS - rel));
             g.gain.exponentialRampToValueAtTime(0.0001, playStartCtxT + startS + durS);
             osc.connect(g);
-            g.connect(audioCtx.destination);
+            g.connect(mixNodes[bus] || mixNodes.master);
             osc.start(playStartCtxT + startS);
             osc.stop(playStartCtxT + startS + durS + 0.02);
             playNodes.push(osc);
@@ -776,27 +841,23 @@ export function openPianoRollModal({
         bars.forEach((b, bIdx) => {
             const bStartQ = starts[bIdx];
             const bLen = barLenQ(b);
-            if (!mutes.vocal) {
-                for (const n of (b.vocal_notes || [])) {
-                    const nStartQ = bStartQ + n.offset_q;
-                    const nEndQ = nStartQ + n.dur_q;
-                    if (nEndQ <= startQ + 1e-4) continue;
-                    const relStartQ = Math.max(0, nStartQ - startQ);
-                    const relEndQ = nEndQ - startQ;
-                    sched(relStartQ * secPerQ, Math.max(0.04, (relEndQ - relStartQ) * secPerQ), n.midi, "triangle", 0.13);
-                }
+            for (const n of (b.vocal_notes || [])) {
+                const nStartQ = bStartQ + n.offset_q;
+                const nEndQ = nStartQ + n.dur_q;
+                if (nEndQ <= startQ + 1e-4) continue;
+                const relStartQ = Math.max(0, nStartQ - startQ);
+                const relEndQ = nEndQ - startQ;
+                sched(relStartQ * secPerQ, Math.max(0.04, (relEndQ - relStartQ) * secPerQ), n.midi, "triangle", 0.16, "vocal");
             }
-            if (!mutes.ins) {
-                for (const n of (b.ins_notes || [])) {
-                    const nStartQ = bStartQ + n.offset_q;
-                    const nEndQ = nStartQ + n.dur_q;
-                    if (nEndQ <= startQ + 1e-4) continue;
-                    const relStartQ = Math.max(0, nStartQ - startQ);
-                    const relEndQ = nEndQ - startQ;
-                    sched(relStartQ * secPerQ, Math.max(0.04, (relEndQ - relStartQ) * secPerQ), n.midi, "sine", 0.10);
-                }
+            for (const n of (b.ins_notes || [])) {
+                const nStartQ = bStartQ + n.offset_q;
+                const nEndQ = nStartQ + n.dur_q;
+                if (nEndQ <= startQ + 1e-4) continue;
+                const relStartQ = Math.max(0, nStartQ - startQ);
+                const relEndQ = nEndQ - startQ;
+                sched(relStartQ * secPerQ, Math.max(0.04, (relEndQ - relStartQ) * secPerQ), n.midi, "sine", 0.14, "ins");
             }
-            if (!mutes.chords && b.chords?.length) {
+            if (b.chords?.length) {
                 b.chords.forEach((ch, c_i) => {
                     const parsed = parseChordPcs(ch.symbol);
                     if (!parsed) return;
@@ -809,7 +870,7 @@ export function openPianoRollModal({
                     const durS = Math.max(0.05, (relEndQ - relStartQ) * secPerQ);
                     const startS = relStartQ * secPerQ;
                     for (const iv of parsed.ivs) {
-                        sched(startS, durS, 48 + ((parsed.root + iv) % 12), "sine", 0.03);
+                        sched(startS, durS, 48 + ((parsed.root + iv) % 12), "sine", 0.07, "chords");
                     }
                 });
             }
@@ -882,10 +943,11 @@ export function openPianoRollModal({
     curTimeLbl = document.createElement("span");
     curTimeLbl.className = "ss2-pr-time";
     curTimeLbl.title = "Current position";
-    transport.appendChild(curTimeLbl);
+    curTimeLbl.textContent = "0:00.0";
 
     const seekWrap = document.createElement("div");
     seekWrap.className = "ss2-pr-seek-wrap";
+    seekWrap.appendChild(curTimeLbl);
     seekInp = document.createElement("input");
     seekInp.type = "range";
     seekInp.className = "ss2-pr-seek";
@@ -894,6 +956,12 @@ export function openPianoRollModal({
     seekInp.step = "0.001";
     seekInp.title = "Seek / scrub through the section";
     seekWrap.appendChild(seekInp);
+
+    totalTimeLbl = document.createElement("span");
+    totalTimeLbl.className = "ss2-pr-time";
+    totalTimeLbl.title = "Section duration";
+    totalTimeLbl.textContent = "/ 0:00.0";
+    seekWrap.appendChild(totalTimeLbl);
     transport.appendChild(seekWrap);
 
     const finishSeekScrub = () => {
@@ -922,27 +990,53 @@ export function openPianoRollModal({
     const onWindowPointerUp = () => finishSeekScrub();
     window.addEventListener("pointerup", onWindowPointerUp);
 
-    totalTimeLbl = document.createElement("span");
-    totalTimeLbl.className = "ss2-pr-time";
-    totalTimeLbl.title = "Section duration";
-    transport.appendChild(totalTimeLbl);
-
     barIndEl = document.createElement("span");
     barIndEl.className = "ss2-pr-barind";
     barIndEl.title = "Current bar";
     transport.appendChild(barIndEl);
 
-    for (const [mKey, mLbl] of [["ins", "I-Mute"], ["chords", "C-Mute"], ["vocal", "V-Mute"]]) {
-        const mb = document.createElement("button");
-        mb.type = "button";
-        mb.className = "ss2-pr-btn";
-        mb.textContent = mLbl;
-        mb.title = `Mute / unmute ${mKey === "vocal" ? "Vocal melody" : mKey === "ins" ? "Instrumental melody" : "Chords"} during playback`;
-        mb.onclick = () => {
-            mutes[mKey] = !mutes[mKey];
-            mb.classList.toggle("danger", mutes[mKey]);
+    // Volume controls: Master first, then Instrumental → Chords → Vocal (matches DAW Controls).
+    for (const [key, label, dotColor, tip] of [
+        ["master", "Master", "#a78bfa", "Master preview volume (scales all channels below)"],
+        ["ins", "Instrumental", "#38bdf8", "Instrumental melody preview volume"],
+        ["chords", "Chords", "#fbbf24", "Chords preview volume"],
+        ["vocal", "Vocal", "#f472b6", "Vocal melody preview volume"],
+    ]) {
+        const ch = mixer[key];
+        const wrap = document.createElement("div");
+        wrap.className = "ss2-mix-ch";
+        const dot = document.createElement("span");
+        dot.style.cssText = `width:8px;height:8px;border-radius:50%;background:${dotColor};display:inline-block;`;
+        const lbl = document.createElement("span");
+        lbl.textContent = label;
+        lbl.title = tip;
+        if (key === "master") {
+            lbl.style.fontWeight = "700";
+            lbl.style.color = dotColor;
+        }
+        const mBtn = document.createElement("button");
+        mBtn.type = "button";
+        mBtn.className = `ss2-mute-btn ${ch.muted ? "muted" : ""}`;
+        mBtn.textContent = "M";
+        mBtn.title = `Mute / Unmute ${label} in preview synth`;
+        mBtn.onclick = () => {
+            ch.muted = !ch.muted;
+            mBtn.className = `ss2-mute-btn ${ch.muted ? "muted" : ""}`;
+            applyMixerGains();
         };
-        transport.appendChild(mb);
+        const rng = document.createElement("input");
+        rng.type = "range";
+        rng.min = "0";
+        rng.max = "100";
+        rng.value = String(Math.round(ch.vol * 100));
+        rng.title = tip;
+        rng.style.accentColor = dotColor;
+        rng.oninput = () => {
+            ch.vol = Number(rng.value) / 100;
+            applyMixerGains();
+        };
+        wrap.append(dot, lbl, mBtn, rng);
+        transport.appendChild(wrap);
     }
     modal.appendChild(topBar);
 
@@ -2267,6 +2361,34 @@ export function openPianoRollModal({
         );
     };
 
+    const deleteBarAt = (barIdx) => {
+        if (barIdx < 0 || barIdx >= bars.length) return;
+        if (bars.length <= 1) {
+            updateSelStatus("⚠ Cannot delete the only remaining bar");
+            return;
+        }
+        const target = bars[barIdx];
+        const hadMusic = barHasMusic(target);
+        if (hadMusic) {
+            const ok = confirm(
+                `Delete Bar ${barIdx + 1}?\n\n` +
+                `This bar contains notes or chords. Undo is available.`
+            );
+            if (!ok) return;
+        }
+        const { starts } = computeBarStarts();
+        const removedStartQ = starts[barIdx] || 0;
+        const removedQ = barLenQ(target);
+        pushUndo();
+        if (isPlaying || isPaused) stopPlayback();
+        bars.splice(barIdx, 1);
+        cleanupSelectionForBars();
+        if (playheadQ >= removedStartQ) playheadQ = Math.max(0, playheadQ - removedQ);
+        refreshAfterBarStructureChange(
+            `🗑 Deleted Bar ${barIdx + 1}${hadMusic ? "" : " (empty)"} — now ${bars.length} bar${bars.length === 1 ? "" : "s"}`
+        );
+    };
+
     const extendToEnding = () => {
         if (!bars.length) return;
         const trailingEmpty = getTrailingEmptyBarCount();
@@ -2475,9 +2597,9 @@ export function openPianoRollModal({
             const leftActs = document.createElement("div");
             leftActs.className = "ss2-pr-bar-actions";
             leftActs.append(
-                makeBarAct("trim", "left", "🗑←", `Trim bars to the left of Bar ${bIdx + 1} — keep Bar ${bIdx + 1} to end (asks before removing music)`, bIdx === 0, () => trimBarsToSide(bIdx, "left")),
-                makeBarAct("split", "left", "✂←", `Split clip before Bar ${bIdx + 1} — left part becomes a new clip before this clip (applies current edits)`, bIdx === 0 || isDraft || typeof onSplitClip !== "function", () => splitClipAtBarEdge(bIdx, "left")),
-                makeBarAct("blank", "left", "➕←", `Add a blank bar to the left of Bar ${bIdx + 1}`, false, () => insertBlankBarAt(bIdx, "left"))
+                makeBarAct("trim", "left", "←🗑", `Trim bars to the left of Bar ${bIdx + 1} — keep Bar ${bIdx + 1} to end (asks before removing music)`, bIdx === 0, () => trimBarsToSide(bIdx, "left")),
+                makeBarAct("split", "left", "←✂", `Split clip before Bar ${bIdx + 1} — left part becomes a new clip before this clip (applies current edits)`, bIdx === 0 || isDraft || typeof onSplitClip !== "function", () => splitClipAtBarEdge(bIdx, "left")),
+                makeBarAct("blank", "left", "←➕", `Add a blank bar to the left of Bar ${bIdx + 1}`, false, () => insertBlankBarAt(bIdx, "left"))
             );
             const rightActs = document.createElement("div");
             rightActs.className = "ss2-pr-bar-actions";
@@ -2486,10 +2608,16 @@ export function openPianoRollModal({
                 makeBarAct("split", "right", "✂→", `Split clip after Bar ${bIdx + 1} — right part becomes a new clip after this clip (applies current edits)`, bIdx === bars.length - 1 || isDraft || typeof onSplitClip !== "function", () => splitClipAtBarEdge(bIdx, "right")),
                 makeBarAct("trim", "right", "🗑→", `Trim bars to the right of Bar ${bIdx + 1} — keep Bars 1–${bIdx + 1} (asks before removing music)`, bIdx === bars.length - 1, () => trimBarsToSide(bIdx, "right"))
             );
+            const bTitleWrap = document.createElement("div");
+            bTitleWrap.className = "ss2-pr-bar-title-wrap";
             const bTitle = document.createElement("span");
             bTitle.className = "ss2-pr-bar-title";
             bTitle.textContent = `Bar ${bIdx + 1}`;
-            bTop.append(leftActs, bTitle, rightActs);
+            bTitleWrap.append(
+                bTitle,
+                makeBarAct("del", "right", "✕", `Delete Bar ${bIdx + 1} (empty bars are removed immediately; bars with notes or chords ask first; Undo restores)`, bars.length <= 1, () => deleteBarAt(bIdx))
+            );
+            bTop.append(leftActs, bTitleWrap, rightActs);
             bEl.appendChild(bTop);
 
             const chordWrap = document.createElement("div");
@@ -3196,7 +3324,7 @@ export function openPianoRollModal({
     };
     rightFoot.appendChild(managePresetsBtn);
 
-    // View group: Horizontal Zoom, Vertical Zoom, Grid
+    // View group: Horizontal Zoom, Vertical Zoom, Grid, Reset View, Zoom Presets
     const viewGroup = mkGroup("View:", "ss2-pr-group-view", rightFoot);
 
     const hZoomLbl = document.createElement("span");
@@ -3210,13 +3338,6 @@ export function openPianoRollModal({
     zoomInp.max = "128";
     zoomInp.value = String(pxPerQ);
     zoomInp.title = "Horizontal Zoom (time / bars)";
-    zoomInp.oninput = () => {
-        pxPerQ = Number(zoomInp.value);
-        resizeCanvases();
-        rebuildRuler();
-        rulerScroll.scrollLeft = canvasScroll.scrollLeft;
-        drawGrid();
-    };
     viewGroup.appendChild(zoomInp);
 
     const vZoomLbl = document.createElement("span");
@@ -3231,18 +3352,6 @@ export function openPianoRollModal({
     vertZoomInp.step = "1";
     vertZoomInp.value = String(rowH);
     vertZoomInp.title = "Vertical Zoom (pitch row height)";
-    vertZoomInp.oninput = () => {
-        const nextH = Number(vertZoomInp.value);
-        const oldH = rowH;
-        const centerRow = oldH > 0 ? (canvasScroll.scrollTop + canvasScroll.clientHeight / 2) / oldH : 0;
-        rowH = nextH;
-        resizeCanvases();
-        drawKeys();
-        const maxScroll = Math.max(0, gridCanvas.height - canvasScroll.clientHeight);
-        canvasScroll.scrollTop = Math.min(maxScroll, Math.max(0, centerRow * rowH - canvasScroll.clientHeight / 2));
-        keysScroll.scrollTop = canvasScroll.scrollTop;
-        drawGrid();
-    };
     viewGroup.appendChild(vertZoomInp);
 
     const gridSel = document.createElement("select");
@@ -3261,6 +3370,106 @@ export function openPianoRollModal({
         drawGrid();
     };
     viewGroup.appendChild(gridSel);
+
+    const hMin = Number(zoomInp.min);
+    const hMax = Number(zoomInp.max);
+    const vMin = Number(vertZoomInp.min);
+    const vMax = Number(vertZoomInp.max);
+
+    const resetViewBtn = document.createElement("button");
+    resetViewBtn.type = "button";
+    resetViewBtn.className = "ss2-pr-btn";
+    resetViewBtn.textContent = "🔄 Reset View";
+    resetViewBtn.title = `Reset H-Zoom & V-Zoom to defaults (H-Zoom ${DEFAULT_PX_PER_Q}, V-Zoom ${DEFAULT_ROW_H} px/row)`;
+    viewGroup.appendChild(resetViewBtn);
+
+    const zoomPresetSel = document.createElement("select");
+    zoomPresetSel.className = "ss2-pr-sel ss2-pr-zoom-preset";
+    zoomPresetSel.title = "Common zoom presets: Fit to View, Default, or H-Zoom / V-Zoom from slider min to max in 20% steps";
+    viewGroup.appendChild(zoomPresetSel);
+
+    const zoomPresets = [];
+    const addZoomPreset = (value, label) => {
+        const o = document.createElement("option");
+        o.value = value;
+        o.textContent = label;
+        zoomPresetSel.appendChild(o);
+        zoomPresets.push({ value, label });
+    };
+    addZoomPreset("fit", "Fit to View");
+    addZoomPreset(`${DEFAULT_PX_PER_Q},${DEFAULT_ROW_H}`, `Default (H ${DEFAULT_PX_PER_Q} · V ${DEFAULT_ROW_H})`);
+    for (let i = 0; i <= 5; i++) {
+        const pct = i * 20;
+        const h = Math.round(hMin + (hMax - hMin) * pct / 100);
+        const v = Math.round(vMin + (vMax - vMin) * pct / 100);
+        const tag = pct === 0 ? " (Min)" : pct === 100 ? " (Max)" : "";
+        addZoomPreset(`${h},${v}`, `${pct}%${tag} (H ${h} · V ${v})`);
+    }
+    const customZoomOpt = document.createElement("option");
+    customZoomOpt.value = "custom";
+    customZoomOpt.textContent = "Custom zoom";
+    zoomPresetSel.appendChild(customZoomOpt);
+
+    const syncZoomPreset = () => {
+        const key = `${Math.round(pxPerQ)},${Math.round(rowH)}`;
+        const match = zoomPresets.find((p) => p.value === key);
+        zoomPresetSel.value = match ? match.value : "custom";
+    };
+
+    const applyZoom = (nextPxPerQ, nextRowH, { scrollLeft = null, centerRow = null, syncPreset = true } = {}) => {
+        const oldRowH = rowH;
+        const oldCenterRow = oldRowH > 0 ? (canvasScroll.scrollTop + canvasScroll.clientHeight / 2) / oldRowH : 0;
+        pxPerQ = Math.max(hMin, Math.min(hMax, Math.round(Number(nextPxPerQ) || pxPerQ)));
+        rowH = Math.max(vMin, Math.min(vMax, Math.round(Number(nextRowH) || rowH)));
+        zoomInp.value = String(pxPerQ);
+        vertZoomInp.value = String(rowH);
+        resizeCanvases();
+        rebuildRuler();
+        drawKeys();
+        if (scrollLeft != null) canvasScroll.scrollLeft = Math.max(0, scrollLeft);
+        rulerScroll.scrollLeft = canvasScroll.scrollLeft;
+        const targetCenterRow = centerRow != null ? centerRow : oldCenterRow;
+        const maxScroll = Math.max(0, gridCanvas.height - canvasScroll.clientHeight);
+        canvasScroll.scrollTop = Math.min(maxScroll, Math.max(0, targetCenterRow * rowH - canvasScroll.clientHeight / 2));
+        keysScroll.scrollTop = canvasScroll.scrollTop;
+        drawGrid();
+        if (syncPreset) syncZoomPreset();
+    };
+
+    const fitZoomToView = () => {
+        const { totalQ } = computeBarStarts();
+        const availW = Math.max(1, canvasScroll.clientWidth - 2);
+        const availH = Math.max(1, canvasScroll.clientHeight);
+        const fitPxPerQ = totalQ > 0 ? Math.floor(availW / totalQ) : DEFAULT_PX_PER_Q;
+        const fitRowH = Math.round(availH / NUM_ROWS);
+        const allNotes = bars.flatMap((b) => [...(b.vocal_notes || []), ...(b.ins_notes || [])]);
+        const avgMidi = allNotes.length
+            ? Math.round(allNotes.reduce((sum, n) => sum + (Number(n.midi) || 0), 0) / allNotes.length)
+            : 66;
+        applyZoom(fitPxPerQ, fitRowH, { scrollLeft: 0, centerRow: MAX_MIDI - avgMidi, syncPreset: false });
+        zoomPresetSel.value = "fit";
+    };
+
+    resetViewBtn.onclick = () => applyZoom(DEFAULT_PX_PER_Q, DEFAULT_ROW_H);
+
+    zoomInp.oninput = () => applyZoom(Number(zoomInp.value), rowH);
+    vertZoomInp.oninput = () => applyZoom(pxPerQ, Number(vertZoomInp.value));
+
+    zoomPresetSel.onchange = () => {
+        const val = zoomPresetSel.value;
+        if (val === "fit") {
+            fitZoomToView();
+            return;
+        }
+        if (val === "custom") {
+            syncZoomPreset();
+            return;
+        }
+        const [h, v] = val.split(",").map(Number);
+        if (Number.isFinite(h) && Number.isFinite(v)) applyZoom(h, v);
+    };
+
+    syncZoomPreset();
 
     const cancelBtn = document.createElement("button");
     cancelBtn.className = "ss2-pr-btn";
